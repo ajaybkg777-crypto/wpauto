@@ -133,10 +133,9 @@ leadSchema.index({ schoolId: 1, phone: 1 }, { unique: true });
 leadSchema.index({ schoolId: 1, status: 1 });
 leadSchema.index({ schoolId: 1, createdAt: -1 });
 
-leadSchema.pre('validate', function normalizePhoneBeforeValidate(next) {
+leadSchema.pre('validate', function normalizePhoneBeforeValidate() {
   const normalized = normalizeLeadPhone(this.phone);
   if (normalized) this.phone = normalized;
-  next();
 });
 
 // Static method to find or create lead
