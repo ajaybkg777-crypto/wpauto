@@ -71,9 +71,15 @@ const getMediaAccept = (type) => {
 
 const getSupportedFormats = (type) => {
   if (type === 'image') return 'PNG, JPG, WEBP up to 25MB';
-  if (type === 'video') return 'MP4, MOV up to 25MB';
+  if (type === 'video') return 'MP4, MOV up to 16MB';
   if (type === 'document') return 'PDF, DOC, XLS, PPT up to 25MB';
   return '';
+};
+
+const MEDIA_LIMITS = {
+  image: { bytes: 25 * 1024 * 1024, label: '25MB' },
+  video: { bytes: 16 * 1024 * 1024, label: '16MB' },
+  document: { bytes: 25 * 1024 * 1024, label: '25MB' }
 };
 
 const detectVariables = (body = '') => {
@@ -288,10 +294,10 @@ export default function Templates() {
   const uploadMedia = async (file) => {
     if (!file) return;
     const headerType = formData.header.type;
-    const maxSize = 25 * 1024 * 1024;
+    const limit = MEDIA_LIMITS[headerType] || MEDIA_LIMITS.image;
 
-    if (file.size > maxSize) {
-      toast.error('File must be 25MB or less');
+    if (file.size > limit.bytes) {
+      toast.error(`${headerType.charAt(0).toUpperCase() + headerType.slice(1)} must be ${limit.label} or less`);
       return;
     }
 
@@ -324,6 +330,7 @@ export default function Templates() {
           url: response.data.data.publicUrl || response.data.data.url,
           localUrl: response.data.data.localUrl || response.data.data.url,
           handle: response.data.data.handle || '',
+          storage: response.data.data.storage,
           filename: response.data.data.filename,
           mimetype: response.data.data.mimetype
         }
@@ -965,15 +972,15 @@ function TemplateTable({ templates, totalTemplates, loading, search, statusFilte
         </label>
       </div>
       <div className="overflow-x-auto">
-        <table className="tb-table">
+        <table className="mobile-card-table tb-table">
           <thead><tr><th>Template</th><th>Category</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             {loading ? <tr><td colSpan={4} className="py-10 text-center">Loading...</td></tr> : templates.length === 0 ? <tr><td colSpan={4} className="py-10 text-center">No templates yet.</td></tr> : templates.map((template) => (
               <tr key={template._id}>
-                <td><b>{template.name}</b><p>{template.body}</p></td>
-                <td className="capitalize">{template.category}</td>
-                <td><span className={`tb-status ${STATUS_STYLES[template.status] || STATUS_STYLES.draft}`}>{template.status}</span></td>
-                <td>
+                <td data-label="Template"><b>{template.name}</b><p>{template.body}</p></td>
+                <td className="capitalize" data-label="Category">{template.category}</td>
+                <td data-label="Status"><span className={`tb-status ${STATUS_STYLES[template.status] || STATUS_STYLES.draft}`}>{template.status}</span></td>
+                <td data-label="Actions">
                   <div className="tb-row-actions">
                     {template.status === 'draft' && <button type="button" className="tb-row-action" onClick={() => submitForApproval(template._id)} title="Submit"><PaperAirplaneIcon className="h-4 w-4" /></button>}
                     <button type="button" className="tb-row-action" onClick={() => syncOne(template._id)} title="Sync"><ArrowPathIcon className="h-4 w-4" /></button>

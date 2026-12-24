@@ -39,10 +39,13 @@ export default function Sidebar() {
   return (
     <>
       {/* Mobile menu button */}
-      <div className="lg:hidden fixed top-4 left-4 z-50">
+      <div className="lg:hidden fixed top-3 left-3 z-50">
         <button
           onClick={() => setIsOpen(!isOpen)}
-          className="p-2 rounded-lg bg-primary text-white shadow-lg"
+          className="p-2.5 rounded-xl bg-primary text-white shadow-lg shadow-emerald-950/20"
+          aria-label={isOpen ? 'Close navigation' : 'Open navigation'}
+          aria-expanded={isOpen}
+          aria-controls="workspace-navigation"
         >
           {isOpen ? (
             <XMarkIcon className="w-6 h-6" />
@@ -62,7 +65,7 @@ export default function Sidebar() {
 
       {/* Sidebar */}
       <aside className={`
-        fixed top-0 left-0 flex h-full w-64 flex-col app-sidebar shadow-xl z-40
+        fixed top-0 left-0 flex h-full w-[min(18rem,86vw)] lg:w-64 flex-col app-sidebar shadow-xl z-40
         transform transition-transform duration-300 ease-in-out
         ${isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
       `}>
@@ -99,13 +102,14 @@ export default function Sidebar() {
         </div>
 
         {/* Navigation */}
-        <nav className="min-h-0 flex-1 p-4 space-y-1 sidebar-scroll">
+        <nav id="workspace-navigation" aria-label="Workspace" className="min-h-0 flex-1 p-4 space-y-1 sidebar-scroll">
           {menuItems.map((item) => {
-            const isActive = location.pathname === item.path;
+            const isActive = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
             return (
               <Link
                 key={item.path}
                 to={item.path}
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => setIsOpen(false)}
                 className={`
                   flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200

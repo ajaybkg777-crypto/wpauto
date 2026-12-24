@@ -6,7 +6,6 @@ import {
   ArrowPathIcon,
   ChartBarIcon,
   CheckCircleIcon,
-  ClockIcon,
   ArrowDownTrayIcon,
   EyeIcon,
   ExclamationTriangleIcon,
@@ -28,6 +27,7 @@ export default function Broadcast() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [selectedBroadcast, setSelectedBroadcast] = useState(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 });
@@ -40,7 +40,7 @@ export default function Broadcast() {
   useEffect(() => {
     const interval = window.setInterval(() => {
       if (!document.hidden) void fetchBroadcasts({ background: true });
-    }, 10000);
+    }, 30000);
     return () => window.clearInterval(interval);
   }, [pagination.page]);
 
@@ -55,16 +55,28 @@ export default function Broadcast() {
     if (!background) setLoading(true);
     if (background) setRefreshing(true);
 
+    const [listResult, statsResult, whatsappResult] = await Promise.allSettled([
+      broadcastAPI.getBroadcasts({ page: pagination.page, limit: 20 }),
+      broadcastAPI.getStats(),
+      whatsappAPI.getConfig()
+    ]);
+
     try {
-      const [listResponse, statsResponse, whatsappResponse] = await Promise.all([
-        broadcastAPI.getBroadcasts({ page: pagination.page, limit: 20 }),
-        broadcastAPI.getStats(),
-        whatsappAPI.getConfig()
-      ]);
-      setBroadcasts(listResponse.data.data || []);
-      setPagination((current) => ({ ...current, ...listResponse.data }));
-      setStats(statsResponse.data.data || {});
-      setWhatsapp(whatsappResponse.data.data || {});
+      if (listResult.status === 'fulfilled') {
+        const listResponse = listResult.value;
+        setBroadcasts(listResponse.data.data || []);
+        setPagination((current) => ({ ...current, ...listResponse.data }));
+      } else {
+        throw listResult.reason;
+      }
+
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value.data.data || {});
+      }
+
+      if (whatsappResult.status === 'fulfilled') {
+        setWhatsapp(whatsappResult.value.data.data || {});
+      }
     } catch (error) {
       if (!background) toast.error(error.response?.data?.message || 'Failed to fetch broadcasts');
     } finally {
@@ -160,7 +172,8 @@ export default function Broadcast() {
     const scheduled = broadcasts.filter((item) => item.status === 'scheduled').length;
     const drafts = broadcasts.filter((item) => item.status === 'draft').length;
     const processing = broadcasts.filter((item) => item.status === 'processing').length;
-    return { sent, failed, recipients, completed, scheduled, drafts, processing };
+    const failedStatus = broadcasts.filter((item) => item.status === 'failed').length;
+    return { sent, failed, recipients, completed, scheduled, drafts, processing, failedStatus };
   }, [broadcasts]);
 
   const statusRows = [
@@ -168,234 +181,240 @@ export default function Broadcast() {
     { label: 'Scheduled', value: totals.scheduled || stats.scheduled || 0, color: 'bg-amber-400' },
     { label: 'Processing', value: totals.processing || stats.processing || 0, color: 'bg-emerald-500' },
     { label: 'Completed', value: totals.completed || stats.completed || 0, color: 'bg-green-600' },
-    { label: 'Failed', value: stats.failed || broadcasts.filter((item) => item.status === 'failed').length, color: 'bg-rose-500' }
+    { label: 'Failed', value: totals.failedStatus || stats.failed || 0, color: 'bg-rose-500' }
   ];
-  const deliveryPercent = totals.recipients ? Math.round((totals.sent / totals.recipients) * 100) : 0;
+  const deliveryPercent = totals.recipients ? Math.min(Math.round((totals.sent / totals.recipients) * 100), 100) : 0;
+  const statusTabs = [
+    { value: 'all', label: 'All', count: broadcasts.length },
+    { value: 'draft', label: 'Draft', count: totals.drafts },
+    { value: 'scheduled', label: 'Scheduled', count: totals.scheduled },
+    { value: 'processing', label: 'Processing', count: totals.processing },
+    { value: 'completed', label: 'Completed', count: totals.completed },
+    { value: 'failed', label: 'Failed', count: totals.failedStatus }
+  ];
   const filteredBroadcasts = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return broadcasts;
+    return broadcasts.filter((broadcast) => {
+      if (statusFilter !== 'all' && broadcast.status !== statusFilter) return false;
+      if (!query) return true;
 
-    return broadcasts.filter((broadcast) => [
-      broadcast.name,
-      broadcast.message,
-      broadcast.status,
-      broadcast.type,
-      broadcast.templateName
-    ].filter(Boolean).some((value) => String(value).toLowerCase().includes(query)));
-  }, [broadcasts, search]);
+      return [
+        broadcast.name,
+        broadcast.message,
+        broadcast.status,
+        broadcast.type,
+        broadcast.templateName
+      ].filter(Boolean).some((value) => String(value).toLowerCase().includes(query));
+    });
+  }, [broadcasts, search, statusFilter]);
+
+  const ConnectIcon = metaReady ? ShieldCheckIcon : ExclamationTriangleIcon;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <p className="text-sm font-bold uppercase tracking-[0.14em] text-primary">Broadcasts</p>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-gray-950">Meta Campaign Console</h1>
-          <p className="mt-1 text-sm text-gray-600">Create, schedule, and monitor WhatsApp template campaigns from one place.</p>
+    <div className="bc-page">
+      <header className="bc-head">
+        <div className="min-w-0">
+          <p className="bc-eyebrow">Broadcasts</p>
+          <h1>Meta Campaign Console</h1>
+          <p className="bc-sub">Create, schedule, and monitor WhatsApp template campaigns from one place.</p>
         </div>
-        <div className="flex flex-wrap gap-3">
+        <div className="bc-head-actions">
           <button
             type="button"
             onClick={() => fetchBroadcasts()}
-            className="btn-outline inline-flex items-center justify-center gap-2 rounded-2xl"
+            className="btn-outline bc-btn"
             disabled={loading || refreshing}
           >
             <ArrowPathIcon className={`h-5 w-5 ${loading || refreshing ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-          <Link to="/broadcast/create" className="btn-primary inline-flex items-center justify-center gap-2 rounded-2xl">
+          <Link to="/broadcast/create" className="btn-primary bc-btn">
             <PlusIcon className="h-5 w-5" />
             New Broadcast
           </Link>
         </div>
-      </div>
+      </header>
 
-      <section className="grid grid-cols-1 gap-4 xl:grid-cols-[1.2fr_.8fr]">
-        <div className="overflow-hidden rounded-[28px] border border-emerald-100 bg-white shadow-[0_24px_70px_rgba(7,94,84,.10)]">
-          <div className="relative overflow-hidden bg-gradient-primary p-6 text-white lg:p-8">
-            <div className="absolute -right-16 -top-24 h-72 w-72 rounded-full bg-white/10 blur-3xl" />
-            <div className="relative flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-              <div>
-                <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-sm font-semibold text-emerald-50">
-                  <span className={`h-2.5 w-2.5 rounded-full ${metaReady ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                  <ShieldCheckIcon className="h-4 w-4" />
-                  Meta WhatsApp
-                </div>
-                <h2 className="text-2xl font-bold tracking-tight">{metaReady ? 'Broadcast channel connected' : 'Connect Meta before broadcasting'}</h2>
-                <p className="mt-2 max-w-2xl text-sm leading-6 text-white/78">
-                  {metaReady
-                    ? `${whatsapp.phoneNumber || 'Your WhatsApp number'} is ready for approved template campaigns.`
-                    : 'Broadcasts require a connected Meta WhatsApp Business number and approved message templates.'}
-                </p>
-              </div>
-              <Link
-                to="/whatsapp-setup"
-                className="inline-flex shrink-0 items-center justify-center rounded-2xl bg-white px-5 py-3 text-sm font-bold text-primary shadow-lg shadow-black/10 transition hover:-translate-y-0.5"
-              >
-                {metaReady ? 'Manage Meta' : 'Connect Meta'}
-              </Link>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 gap-3 p-5 md:grid-cols-3">
-            <InfoTile label="Number" value={whatsapp.phoneNumber || 'Not connected'} />
-            <InfoTile label="Verification" value={metaVerified ? 'Verified' : metaReady ? 'Review pending' : 'Not connected'} />
-            <InfoTile label="Templates" value="Approved only" />
-          </div>
+      <section className={`bc-connect ${metaReady ? 'is-ready' : 'is-warn'}`}>
+        <div className="bc-connect-icon">
+          <ConnectIcon className="h-6 w-6" />
         </div>
-
-        <div className="card p-6 shadow-[0_18px_50px_rgba(7,94,84,.08)]">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-gray-950">Campaign Summary</h2>
-              <p className="mt-1 text-sm text-gray-600">Current page performance snapshot.</p>
-            </div>
-            <span className={`rounded-full px-3 py-1 text-xs font-bold ${deliveryPercent > 80 ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
-              {deliveryPercent}% sent
+        <div className="min-w-0 flex-1">
+          <div className="bc-connect-title">
+            <h2>{metaReady ? 'Broadcast channel connected' : 'Connect Meta before broadcasting'}</h2>
+            <span className={`bc-pill ${metaReady ? 'is-green' : 'is-amber'}`}>
+              <span className="bc-dot" />
+              {metaReady ? 'Connected' : 'Not connected'}
             </span>
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-3">
-            <SummaryTile label="Total" value={pagination.total || 0} icon={MegaphoneIcon} />
-            <SummaryTile label="Processing" value={stats.processing || 0} icon={ArrowPathIcon} />
-            <SummaryTile label="Recipients" value={totals.recipients} icon={UsersIcon} />
-            <SummaryTile label="Sent" value={totals.sent} icon={CheckCircleIcon} />
+          <p>
+            {metaReady
+              ? `${whatsapp.phoneNumber || 'Your WhatsApp number'} is ready for approved template campaigns.`
+              : 'Broadcasts require a connected Meta WhatsApp Business number and approved message templates.'}
+          </p>
+          <div className="bc-connect-meta">
+            <span><b>Number:</b> {whatsapp.phoneNumber || 'Not connected'}</span>
+            <span><b>Verification:</b> {metaVerified ? 'Verified' : metaReady ? 'Review pending' : 'Not connected'}</span>
+            <span><b>Templates:</b> Approved only</span>
+          </div>
+        </div>
+        <Link to="/whatsapp-setup" className="bc-connect-btn">
+          {metaReady ? 'Manage Meta' : 'Connect Meta'}
+        </Link>
+      </section>
+
+      <section className="bc-stats">
+        <SummaryTile label="Total campaigns" value={pagination.total || 0} icon={MegaphoneIcon} />
+        <SummaryTile label="Processing" value={stats.processing || 0} icon={ArrowPathIcon} />
+        <SummaryTile label="Recipients" value={totals.recipients} icon={UsersIcon} />
+        <SummaryTile label="Sent" value={totals.sent} icon={CheckCircleIcon} />
+        <SummaryTile label="Delivery rate" value={`${deliveryPercent}%`} icon={ChartBarIcon} />
+      </section>
+
+      <section className="bc-overview">
+        <div className="card bc-card">
+          <div className="bc-card-head">
+            <div>
+              <h2>Campaign Pipeline</h2>
+              <p>Status distribution for campaigns on this page.</p>
+            </div>
+            <ChartBarIcon className="h-6 w-6 shrink-0 text-primary" />
+          </div>
+          <MiniBarChart rows={statusRows} />
+        </div>
+        <div className="card bc-card">
+          <div className="bc-card-head">
+            <div>
+              <h2>Delivery Health</h2>
+              <p>Sent vs failed across visible campaigns.</p>
+            </div>
+            <span className={`bc-pill ${deliveryPercent > 80 ? 'is-green' : 'is-blue'}`}>{deliveryPercent}% sent</span>
+          </div>
+          <div className="bc-progress-track">
+            <div style={{ width: `${deliveryPercent}%` }} />
+          </div>
+          <div className="bc-health-row">
+            <div>
+              <span>Sent</span>
+              <b>{totals.sent}</b>
+            </div>
+            <div>
+              <span>Failed</span>
+              <b className={totals.failed ? 'bc-text-rose' : ''}>{totals.failed}</b>
+            </div>
           </div>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
-        <div className="card p-6">
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-gray-950">Campaign Pipeline</h2>
-              <p className="text-sm text-gray-600">Status distribution for active broadcast records.</p>
-            </div>
-            <ChartBarIcon className="h-6 w-6 text-primary" />
+      <section className="card bc-history">
+        <div className="bc-history-head">
+          <div>
+            <h2>Broadcast History</h2>
+            <p>Auto-refreshes while broadcasts are processing.</p>
           </div>
-          <MiniBarChart rows={statusRows} />
-        </div>
-        <div className="card p-6">
-          <h2 className="text-lg font-bold text-gray-950">Delivery Health</h2>
-          <p className="mt-1 text-sm text-gray-600">Sent vs failed across visible campaigns.</p>
-          <div className="mt-5 rounded-2xl border border-gray-100 bg-gradient-to-b from-white to-gray-50 p-4 shadow-sm">
-            <div className="mb-2 flex justify-between text-sm">
-              <span className="font-semibold text-gray-600">Successful sends</span>
-              <span className="font-bold text-gray-950">{deliveryPercent}%</span>
-            </div>
-            <div className="h-3 overflow-hidden rounded-full bg-gray-200/70">
-              <div className="h-full rounded-full bg-gradient-to-r from-primary to-green-500" style={{ width: `${deliveryPercent}%` }} />
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <InfoTile label="Sent" value={totals.sent} />
-              <InfoTile label="Failed" value={totals.failed} />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {!metaReady && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950">
-          <div className="flex items-start gap-3">
-            <ExclamationTriangleIcon className="h-6 w-6 shrink-0 text-amber-700" />
-            <div>
-              <p className="font-semibold">Meta WhatsApp is not connected</p>
-              <p className="mt-1 text-sm text-amber-800">You can prepare drafts, but sending requires Meta setup and approved templates.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="card overflow-hidden shadow-[0_18px_50px_rgba(7,94,84,.08)]">
-        <div className="border-b border-gray-100 p-5">
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h2 className="text-lg font-semibold text-gray-950">Broadcast History</h2>
-              <p className="text-sm text-gray-600">Auto-refreshes while broadcasts are processing.</p>
-            </div>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <label className="relative block w-full sm:w-80">
-                <MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search campaign, status, message..."
-                  className="h-11 w-full rounded-2xl border border-slate-200 bg-white pl-10 pr-4 text-sm font-semibold text-slate-900 outline-none transition placeholder:font-medium placeholder:text-slate-400 focus:border-[#25D366] focus:ring-4 focus:ring-emerald-100"
-                />
-              </label>
-              <span className="inline-flex w-max items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-primary">
-                <span className={`h-2 w-2 rounded-full ${refreshing ? 'bg-amber-400' : 'bg-green-500'}`}></span>
-                {filteredBroadcasts.length}/{broadcasts.length}
-              </span>
-            </div>
+          <div className="bc-tools">
+            <label className="bc-search">
+              <MagnifyingGlassIcon />
+              <input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search campaign, status, message..."
+              />
+            </label>
+            <span className="bc-live">
+              <span className={`bc-dot ${refreshing ? 'is-amber' : 'is-green'}`} />
+              {filteredBroadcasts.length}/{broadcasts.length}
+            </span>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="table-header">
+        <div className="bc-tabs" role="tablist" aria-label="Filter broadcasts by status">
+          {statusTabs.map((tab) => (
+            <button
+              key={tab.value}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === tab.value}
+              className={`bc-tab ${statusFilter === tab.value ? 'is-active' : ''}`}
+              onClick={() => setStatusFilter(tab.value)}
+            >
+              {tab.label}
+              <span>{tab.count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="bc-table-wrap">
+          <table className="mobile-card-table bc-table">
+            <thead>
               <tr>
-                <th className="px-6 py-4">Campaign</th>
-                <th className="px-6 py-4">Audience</th>
-                <th className="px-6 py-4">Status</th>
-                <th className="px-6 py-4">Progress</th>
-                <th className="px-6 py-4">Created</th>
-                <th className="px-6 py-4 text-right">Actions</th>
+                <th>Campaign</th>
+                <th>Audience</th>
+                <th>Status</th>
+                <th>Progress</th>
+                <th>Created</th>
+                <th className="text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-100">
+            <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center">
-                    <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
+                  <td colSpan={6} className="bc-cell-center">
+                    <div className="bc-spinner" />
                   </td>
                 </tr>
               ) : filteredBroadcasts.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-14 text-center">
-                    <MegaphoneIcon className="mx-auto h-10 w-10 text-gray-300" />
-                    <p className="mt-3 font-semibold text-gray-900">{search ? 'No matching broadcasts' : 'No broadcasts yet'}</p>
-                    <p className="mt-1 text-sm text-gray-500">{search ? 'Try a different campaign name, status, or message.' : 'Create your first Meta template campaign.'}</p>
+                  <td colSpan={6} className="bc-cell-center">
+                    <div className="bc-empty">
+                      <MegaphoneIcon />
+                      <b>{search || statusFilter !== 'all' ? 'No matching broadcasts' : 'No broadcasts yet'}</b>
+                      <p>{search || statusFilter !== 'all' ? 'Try a different search or status filter.' : 'Create your first Meta template campaign.'}</p>
+                    </div>
                   </td>
                 </tr>
               ) : (
                 filteredBroadcasts.map((broadcast) => (
-                  <tr key={broadcast._id} className="hover:bg-emerald-50/70">
-                    <td className="px-6 py-4">
-                      <div className="min-w-[260px]">
-                        <div className="flex items-center gap-3">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-primary ring-1 ring-emerald-100">
-                            <MegaphoneIcon className="h-5 w-5" />
-                          </div>
-                          <div>
-                            <p className="font-semibold text-gray-950">{broadcast.name}</p>
-                            <p className="mt-0.5 text-xs font-semibold capitalize text-primary">{broadcast.type || 'utility'} template</p>
-                          </div>
+                  <tr key={broadcast._id}>
+                    <td data-label="Campaign">
+                      <div className="bc-campaign">
+                        <div className="bc-campaign-icon">
+                          <MegaphoneIcon className="h-5 w-5" />
                         </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          {broadcast.media?.url && <PhotoIcon className="h-4 w-4 shrink-0 text-gray-400" />}
-                          <p className="max-w-md truncate text-sm text-gray-500">{broadcast.message}</p>
+                        <div className="min-w-0">
+                          <p className="bc-campaign-name">{broadcast.name}</p>
+                          <p className="bc-campaign-type">{broadcast.type || 'utility'} template</p>
                         </div>
                       </div>
+                      <div className="bc-campaign-msg">
+                        {broadcast.media?.url && <PhotoIcon className="h-4 w-4 shrink-0" />}
+                        <p>{broadcast.message}</p>
+                      </div>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="font-semibold text-gray-900">{broadcast.totalRecipients || 0}</div>
-                      <p className="text-xs text-gray-500">recipients</p>
+                    <td data-label="Audience">
+                      <div className="bc-audience">
+                        <b>{broadcast.totalRecipients || 0}</b>
+                        <span>recipients</span>
+                      </div>
                     </td>
-                    <td className="px-6 py-4">
+                    <td data-label="Status">
                       <StatusBadge status={broadcast.status} />
                     </td>
-                    <td className="px-6 py-4">
+                    <td data-label="Progress">
                       <Progress sent={broadcast.sentCount || 0} failed={broadcast.failedCount || 0} total={broadcast.totalRecipients || 0} />
                     </td>
-                    <td className="px-6 py-4 text-gray-600">
-                      {new Date(broadcast.createdAt).toLocaleDateString()}
+                    <td data-label="Created">
+                      <span className="bc-date">{new Date(broadcast.createdAt).toLocaleDateString()}</span>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center justify-end gap-2">
+                    <td data-label="Actions">
+                      <div className="bc-actions">
                         {(broadcast.status === 'draft' || broadcast.status === 'scheduled') && (
                           <button
                             type="button"
                             onClick={() => handleStart(broadcast)}
-                            className="rounded-lg p-2 text-green-700 hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="bc-icon-btn is-green"
                             title="Start"
+                            aria-label={`Start ${broadcast.name}`}
                             disabled={!metaReady}
                           >
                             <PlayIcon className="h-5 w-5" />
@@ -403,14 +422,15 @@ export default function Broadcast() {
                         )}
                         {broadcast.status === 'processing' && (
                           <>
-                            <div className="rounded-lg p-2">
-                              <ArrowPathIcon className="h-5 w-5 animate-spin text-primary" />
-                            </div>
+                            <span className="bc-spin-inline">
+                              <ArrowPathIcon className="h-5 w-5 animate-spin" />
+                            </span>
                             <button
                               type="button"
                               onClick={() => handleResume(broadcast)}
-                              className="rounded-lg p-2 text-green-700 hover:bg-green-50"
+                              className="bc-icon-btn is-green"
                               title="Resume pending recipients"
+                              aria-label={`Resume ${broadcast.name}`}
                             >
                               <PlayIcon className="h-5 w-5" />
                             </button>
@@ -420,8 +440,9 @@ export default function Broadcast() {
                           <button
                             type="button"
                             onClick={() => handleRetryFailed(broadcast)}
-                            className="rounded-lg p-2 text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="bc-icon-btn is-amber"
                             title="Retry failed recipients"
+                            aria-label={`Retry failed recipients for ${broadcast.name}`}
                             disabled={!metaReady}
                           >
                             <ArrowPathIcon className="h-5 w-5" />
@@ -430,16 +451,18 @@ export default function Broadcast() {
                         <button
                           type="button"
                           onClick={() => handleOpenDetails(broadcast)}
-                          className="rounded-lg p-2 text-blue-700 hover:bg-blue-50"
+                          className="bc-icon-btn is-blue"
                           title="View recipient report"
+                          aria-label={`View recipient report for ${broadcast.name}`}
                         >
                           <EyeIcon className="h-5 w-5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDelete(broadcast._id)}
-                          className="rounded-lg p-2 text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
+                          className="bc-icon-btn is-rose"
                           title="Delete"
+                          aria-label={`Delete ${broadcast.name}`}
                           disabled={broadcast.status === 'processing'}
                         >
                           <TrashIcon className="h-5 w-5" />
@@ -454,27 +477,28 @@ export default function Broadcast() {
         </div>
 
         {pagination.pages > 1 && (
-          <div className="flex items-center justify-between border-t border-gray-100 px-6 py-4">
-            <p className="text-sm text-gray-600">Page {pagination.page} of {pagination.pages}</p>
-            <div className="flex gap-2">
+          <div className="bc-pager">
+            <p>Page {pagination.page} of {pagination.pages}</p>
+            <div className="bc-pager-btns">
               <button
+                type="button"
                 onClick={() => setPagination({ ...pagination, page: pagination.page - 1 })}
                 disabled={pagination.page === 1}
-                className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-semibold disabled:opacity-50"
               >
                 Previous
               </button>
               <button
+                type="button"
                 onClick={() => setPagination({ ...pagination, page: pagination.page + 1 })}
                 disabled={pagination.page === pagination.pages}
-                className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-semibold disabled:opacity-50"
               >
                 Next
               </button>
             </div>
           </div>
         )}
-      </div>
+      </section>
+
       {selectedBroadcast && (
         <RecipientReport
           broadcast={selectedBroadcast}
@@ -483,6 +507,8 @@ export default function Broadcast() {
           onResendStale={handleResendStale}
         />
       )}
+
+      <style>{BROADCAST_STYLES}</style>
     </div>
   );
 }
@@ -542,21 +568,46 @@ function RecipientReport({ broadcast, loading, onClose, onResendStale }) {
     URL.revokeObjectURL(url);
   };
 
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35 backdrop-blur-sm" onMouseDown={onClose}>
-      <section className="flex h-full w-full max-w-5xl flex-col bg-white shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
-        <header className="border-b border-slate-200 px-5 py-4 sm:px-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-[0.14em] text-primary">Delivery Report</p>
-              <h2 className="mt-1 text-xl font-bold text-slate-950">{broadcast.name}</h2>
-              <p className="mt-1 text-sm text-slate-500">Recipient-level Meta delivery status and failure details.</p>
+    <div
+      className="bc-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Delivery report for ${broadcast.name}`}
+      onMouseDown={onClose}
+    >
+      <section className="bc-drawer-panel" onMouseDown={(event) => event.stopPropagation()}>
+        <header className="bc-drawer-head">
+          <div className="bc-drawer-title">
+            <div className="min-w-0">
+              <p className="bc-eyebrow">Delivery Report</p>
+              <h2>{broadcast.name}</h2>
+              <p>Recipient-level Meta delivery status and failure details.</p>
             </div>
-            <button type="button" onClick={onClose} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100" title="Close report">
+            <button
+              type="button"
+              onClick={onClose}
+              className="bc-icon-btn is-slate"
+              title="Close report"
+              aria-label="Close report"
+            >
               <XMarkIcon className="h-6 w-6" />
             </button>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div className="bc-report-stats">
             <ReportStat label="Total" value={broadcast.totalRecipients || recipients.length} tone="slate" />
             <ReportStat label="Sent" value={broadcast.sentCount || 0} tone="blue" />
             <ReportStat label="Delivered" value={broadcast.deliveredCount || 0} tone="green" />
@@ -565,63 +616,96 @@ function RecipientReport({ broadcast, loading, onClose, onResendStale }) {
           </div>
         </header>
 
-        <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <label className="relative block w-full sm:max-w-md">
-            <MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, phone, or error..." className="h-11 w-full rounded-xl border border-slate-200 pl-10 pr-3 text-sm font-semibold outline-none focus:border-[#25D366] focus:ring-4 focus:ring-emerald-100" />
+        <div className="bc-drawer-tools">
+          <label className="bc-search is-full">
+            <MagnifyingGlassIcon />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search name, phone, or error..."
+            />
           </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-700 outline-none focus:border-[#25D366]">
+          <div className="bc-drawer-actions">
+            <select
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+              className="bc-select"
+              aria-label="Filter recipients by status"
+            >
               <option value="all">All recipients ({recipients.length})</option>
               {['pending', 'sent', 'delivered', 'read', 'failed', 'skipped'].map((status) => (
-                <option value={status} key={status}>{status.charAt(0).toUpperCase() + status.slice(1)} ({counts[status] || 0})</option>
+                <option value={status} key={status}>
+                  {status.charAt(0).toUpperCase() + status.slice(1)} ({counts[status] || 0})
+                </option>
               ))}
             </select>
-            <button type="button" onClick={() => exportRecipients(statusFilter)} className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-700 transition hover:border-emerald-200 hover:text-emerald-700">
-              <ArrowDownTrayIcon className="h-4 w-4" />
+            <button type="button" onClick={() => exportRecipients(statusFilter)} className="bc-chip-btn">
+              <ArrowDownTrayIcon />
               Export Filter
             </button>
-            <button type="button" onClick={() => exportRecipients('failed')} className="inline-flex h-11 items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 text-sm font-bold text-rose-700 transition hover:bg-rose-100">
-              <ArrowDownTrayIcon className="h-4 w-4" />
+            <button type="button" onClick={() => exportRecipients('failed')} className="bc-chip-btn is-rose">
+              <ArrowDownTrayIcon />
               Failed CSV
             </button>
-            <button type="button" onClick={() => exportRecipients('sent')} className="inline-flex h-11 items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 text-sm font-bold text-blue-700 transition hover:bg-blue-100">
-              <ArrowDownTrayIcon className="h-4 w-4" />
+            <button type="button" onClick={() => exportRecipients('sent')} className="bc-chip-btn is-blue">
+              <ArrowDownTrayIcon />
               Sent CSV
             </button>
             {staleReusedCount > 0 && (
-              <button type="button" onClick={() => onResendStale?.(broadcast)} className="inline-flex h-11 items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 text-sm font-bold text-amber-800 transition hover:bg-amber-100">
-                <ArrowPathIcon className="h-4 w-4" />
+              <button type="button" onClick={() => onResendStale?.(broadcast)} className="bc-chip-btn is-amber">
+                <ArrowPathIcon />
                 Fresh Send ({staleReusedCount})
               </button>
             )}
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="bc-drawer-body">
           {loading ? (
-            <div className="flex h-56 items-center justify-center"><div className="h-9 w-9 animate-spin rounded-full border-4 border-primary border-t-transparent" /></div>
+            <div className="bc-report-empty"><div className="bc-spinner" /></div>
           ) : filtered.length === 0 ? (
-            <p className="p-8 text-center text-sm font-semibold text-slate-500">No recipients match this filter.</p>
+            <p className="bc-report-empty">No recipients match this filter.</p>
           ) : (
-            <table className="w-full min-w-[880px]">
-              <thead className="sticky top-0 bg-slate-50 text-left text-xs font-bold uppercase tracking-wide text-slate-500">
+            <table className="mobile-card-table bc-report-table">
+              <thead>
                 <tr>
-                  <th className="px-6 py-3">Recipient</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Timeline</th>
-                  <th className="px-4 py-3">Meta Message ID</th>
-                  <th className="px-4 py-3">Failure Details</th>
+                  <th>Recipient</th>
+                  <th>Status</th>
+                  <th>Timeline</th>
+                  <th>Meta Message ID</th>
+                  <th>Failure Details</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody>
                 {filtered.map((recipient) => (
-                  <tr key={recipient._id || `${recipient.phone}-${recipient.messageId || 'pending'}`} className="align-top hover:bg-slate-50">
-                    <td className="px-6 py-4"><p className="font-bold text-slate-950">{recipient.name || 'Unknown'}</p><p className="mt-1 text-xs font-semibold text-slate-500">{recipient.phone}</p></td>
-                    <td className="px-4 py-4"><RecipientStatusBadge status={getEffectiveRecipientStatus(recipient)} /></td>
-                    <td className="px-4 py-4 text-xs font-medium leading-5 text-slate-600">{formatRecipientTimeline(recipient)}</td>
-                    <td className="max-w-[190px] break-all px-4 py-4 text-xs font-medium text-slate-500">{recipient.messageId || '-'}</td>
-                    <td className="max-w-[280px] px-4 py-4 text-xs leading-5 text-slate-600">{getEffectiveRecipientStatus(recipient) === 'failed' ? <><b className="text-rose-700">{recipient.errorCode ? `#${recipient.errorCode} ` : ''}{recipient.error || 'Meta delivery failed'}</b>{recipient.retryable === false && <span className="mt-1 block font-semibold text-amber-700">Meta blocked this delivery; retry is unlikely to help.</span>}{recipient.errorDetails && <span className="mt-1 block">{recipient.errorDetails}</span>}</> : '-'}</td>
+                  <tr key={recipient._id || `${recipient.phone}-${recipient.messageId || 'pending'}`}>
+                    <td data-label="Recipient">
+                      <p className="bc-recipient-name">{recipient.name || 'Unknown'}</p>
+                      <p className="bc-recipient-phone">{recipient.phone}</p>
+                    </td>
+                    <td data-label="Status">
+                      <RecipientStatusBadge status={getEffectiveRecipientStatus(recipient)} />
+                    </td>
+                    <td data-label="Timeline" className="bc-timeline">
+                      {formatRecipientTimeline(recipient)}
+                    </td>
+                    <td data-label="Meta ID">
+                      <span className="bc-mono">{recipient.messageId || '-'}</span>
+                    </td>
+                    <td data-label="Failure">
+                      {getEffectiveRecipientStatus(recipient) === 'failed' ? (
+                        <>
+                          <b className="bc-error-title">
+                            {recipient.errorCode ? `#${recipient.errorCode} ` : ''}
+                            {recipient.error || 'Meta delivery failed'}
+                          </b>
+                          {recipient.retryable === false && (
+                            <span className="bc-error-note">Meta blocked this delivery; retry is unlikely to help.</span>
+                          )}
+                          {recipient.errorDetails && <span className="bc-error-note">{recipient.errorDetails}</span>}
+                        </>
+                      ) : '-'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -634,13 +718,16 @@ function RecipientReport({ broadcast, loading, onClose, onResendStale }) {
 }
 
 function ReportStat({ label, value, tone }) {
-  const tones = { slate: 'bg-slate-50 text-slate-700', blue: 'bg-blue-50 text-blue-700', green: 'bg-green-50 text-green-700', emerald: 'bg-emerald-50 text-emerald-700', rose: 'bg-rose-50 text-rose-700' };
-  return <div className={`rounded-xl px-3 py-3 ${tones[tone]}`}><p className="text-xs font-bold uppercase">{label}</p><p className="mt-1 text-xl font-bold">{value}</p></div>;
+  return (
+    <div className={`bc-report-stat is-${tone}`}>
+      <span>{label}</span>
+      <b>{value}</b>
+    </div>
+  );
 }
 
 function RecipientStatusBadge({ status = 'pending' }) {
-  const tones = { pending: 'bg-slate-100 text-slate-700', sent: 'bg-blue-100 text-blue-700', delivered: 'bg-green-100 text-green-700', read: 'bg-emerald-100 text-emerald-700', failed: 'bg-rose-100 text-rose-700', skipped: 'bg-amber-100 text-amber-700' };
-  return <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-bold capitalize ${tones[status] || tones.pending}`}>{status}</span>;
+  return <span className={`bc-badge is-${status}`}>{status}</span>;
 }
 
 function formatRecipientTimeline(recipient) {
@@ -685,42 +772,20 @@ function toFilename(value) {
   return String(value || 'broadcast').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'broadcast';
 }
 
-function InfoTile({ label, value }) {
-  return (
-    <div className="rounded-xl border border-gray-100 bg-gray-50 p-4">
-      <p className="text-xs font-semibold uppercase text-gray-500">{label}</p>
-      <p className="mt-1 text-sm font-bold text-gray-950">{value}</p>
-    </div>
-  );
-}
-
 function SummaryTile({ label, value, icon: Icon }) {
   return (
-    <div className="rounded-2xl border border-gray-100 bg-gradient-to-b from-white to-gray-50 p-4 shadow-sm">
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-primary ring-1 ring-emerald-100">
+    <div className="bc-stat">
+      <div className="bc-stat-icon">
         <Icon className="h-5 w-5" />
       </div>
-      <p className="mt-3 text-xs font-bold uppercase tracking-wide text-gray-500">{label}</p>
-      <p className="mt-1 text-2xl font-bold tracking-tight text-gray-950">{value}</p>
+      <span>{label}</span>
+      <b>{value}</b>
     </div>
   );
 }
 
 function StatusBadge({ status }) {
-  const styles = {
-    draft: 'bg-sky-100 text-sky-800',
-    scheduled: 'bg-amber-100 text-amber-900',
-    processing: 'bg-emerald-100 text-emerald-800',
-    completed: 'bg-green-100 text-green-800',
-    failed: 'bg-rose-100 text-rose-800',
-    cancelled: 'bg-gray-100 text-gray-700'
-  };
-
-  return (
-    <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold capitalize ${styles[status] || styles.draft}`}>
-      {status || 'draft'}
-    </span>
-  );
+  return <span className={`bc-badge is-${status || 'draft'}`}>{status || 'draft'}</span>;
 }
 
 function Progress({ sent, failed, total }) {
@@ -728,15 +793,15 @@ function Progress({ sent, failed, total }) {
   const percent = total ? Math.min(Math.round((completed / total) * 100), 100) : 0;
 
   return (
-    <div className="min-w-[180px]">
-      <div className="mb-2 flex justify-between text-xs font-semibold text-gray-500">
+    <div className="bc-progress">
+      <div className="bc-progress-top">
         <span>{completed}/{total}</span>
         <span>{percent}%</span>
       </div>
-      <div className="h-2 overflow-hidden rounded-full bg-gray-100">
-        <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }}></div>
+      <div className="bc-progress-bar">
+        <div style={{ width: `${percent}%` }} />
       </div>
-      <p className="mt-1 text-xs text-gray-500">{sent} sent, {failed} failed</p>
+      <p className="bc-progress-sub">{sent} sent, {failed} failed</p>
     </div>
   );
 }
@@ -745,19 +810,19 @@ function MiniBarChart({ rows }) {
   const max = Math.max(...rows.map((row) => Number(row.value) || 0), 1);
 
   return (
-    <div className="space-y-4">
+    <div className="bc-bars">
       {rows.map((row) => {
         const value = Number(row.value) || 0;
         const width = value ? Math.max(8, Math.round((value / max) * 100)) : 2;
 
         return (
           <div key={row.label}>
-            <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-              <span className="font-semibold text-gray-600">{row.label}</span>
-              <span className="font-bold text-gray-950">{value}</span>
+            <div className="bc-bar-top">
+              <span>{row.label}</span>
+              <b>{value}</b>
             </div>
-            <div className="h-2.5 overflow-hidden rounded-full bg-gray-200/70">
-              <div className={`h-full rounded-full ${row.color} transition-all`} style={{ width: `${width}%` }} />
+            <div className="bc-bar-track">
+              <div className={`bc-bar-fill ${row.color}`} style={{ width: `${width}%` }} />
             </div>
           </div>
         );
@@ -765,3 +830,235 @@ function MiniBarChart({ rows }) {
     </div>
   );
 }
+
+const BROADCAST_STYLES = `
+  .bc-page { display: grid; gap: 16px; min-width: 0; }
+  .bc-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; }
+  .bc-head h1 { margin: 4px 0 0; font-size: 30px; line-height: 1.1; font-weight: 800; letter-spacing: -.01em; color: #0f172a; }
+  .bc-eyebrow { margin: 0; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: #075E54; }
+  .bc-sub { margin: 6px 0 0; font-size: 14px; color: #64748b; }
+  .bc-head-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .bc-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; border-radius: 14px; font-weight: 700; }
+
+  .bc-connect { display: flex; align-items: flex-start; gap: 14px; border-radius: 20px; border: 1px solid #d1fae5; background: linear-gradient(135deg, #f0fdf4, #ffffff); padding: 16px 18px; }
+  .bc-connect.is-warn { border-color: #fde68a; background: linear-gradient(135deg, #fffbeb, #ffffff); }
+  .bc-connect-icon { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 14px; background: #075E54; color: #fff; }
+  .bc-connect.is-warn .bc-connect-icon { background: #b45309; }
+  .bc-connect-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .bc-connect h2 { margin: 0; font-size: 16px; font-weight: 800; color: #0f172a; }
+  .bc-connect p { margin: 4px 0 0; font-size: 13px; line-height: 1.55; color: #475569; }
+  .bc-connect-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 12px; color: #475569; }
+  .bc-connect-meta b { color: #0f172a; font-weight: 700; margin-right: 4px; }
+  .bc-connect-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 14px; background: #075E54; color: #fff; font-size: 13px; font-weight: 800; white-space: nowrap; text-decoration: none; transition: transform .18s ease, box-shadow .18s ease; }
+  .bc-connect-btn:hover { transform: translateY(-1px); box-shadow: 0 12px 26px rgba(7,94,84,.22); }
+
+  .bc-pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+  .bc-pill.is-green { background: #dcfce7; color: #166534; }
+  .bc-pill.is-amber { background: #fef3c7; color: #92400e; }
+  .bc-pill.is-blue { background: #dbeafe; color: #1d4ed8; }
+  .bc-dot { width: 8px; height: 8px; border-radius: 999px; background: #16a34a; display: inline-block; }
+  .bc-dot.is-amber { background: #f59e0b; }
+  .bc-dot.is-green { background: #16a34a; }
+
+  .bc-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  .bc-stat { border: 1px solid #e2e8f0; border-radius: 18px; background: #fff; padding: 14px; box-shadow: 0 10px 26px rgba(7,94,84,.06); min-width: 0; }
+  .bc-stat-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; background: #ecfdf5; color: #075E54; }
+  .bc-stat span { display: block; margin-top: 10px; font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #64748b; }
+  .bc-stat b { display: block; margin-top: 2px; font-size: 24px; font-weight: 800; color: #0f172a; }
+
+  .bc-overview { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 14px; }
+  .bc-card { border: 1px solid #e2e8f0; border-radius: 20px; background: #fff; padding: 18px; box-shadow: 0 12px 30px rgba(7,94,84,.06); min-width: 0; }
+  .bc-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  .bc-card-head h2 { margin: 0; font-size: 16px; font-weight: 800; color: #0f172a; }
+  .bc-card-head p { margin: 3px 0 0; font-size: 13px; color: #64748b; }
+  .bc-bars { display: grid; gap: 14px; }
+  .bc-bar-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 13px; }
+  .bc-bar-top span { font-weight: 600; color: #475569; }
+  .bc-bar-top b { font-weight: 800; color: #0f172a; }
+  .bc-bar-track { height: 10px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+  .bc-bar-fill { height: 100%; border-radius: 999px; transition: width .3s ease; }
+  .bc-progress-track { height: 12px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+  .bc-progress-track > div { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #075E54, #25D366); transition: width .3s ease; }
+  .bc-health-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .bc-health-row > div { border-radius: 14px; background: #f8fafc; padding: 12px; }
+  .bc-health-row span { display: block; font-size: 11px; font-weight: 800; text-transform: uppercase; color: #64748b; }
+  .bc-health-row b { display: block; margin-top: 2px; font-size: 20px; font-weight: 800; color: #0f172a; }
+  .bc-text-rose { color: #be123c !important; }
+
+  .bc-history { border: 1px solid #e2e8f0; border-radius: 20px; background: #fff; box-shadow: 0 14px 36px rgba(7,94,84,.07); overflow: hidden; padding: 0; min-width: 0; }
+  .bc-history-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px; border-bottom: 1px solid #f1f5f9; }
+  .bc-history-head h2 { margin: 0; font-size: 17px; font-weight: 800; color: #0f172a; }
+  .bc-history-head p { margin: 3px 0 0; font-size: 13px; color: #64748b; }
+  .bc-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .bc-search { position: relative; display: block; }
+  .bc-search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: #94a3b8; pointer-events: none; }
+  .bc-search input { width: 280px; max-width: 100%; height: 44px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; padding: 0 12px 0 38px; font-size: 14px; font-weight: 600; color: #0f172a; outline: none; transition: border-color .18s ease, box-shadow .18s ease; }
+  .bc-search input:focus { border-color: #25D366; box-shadow: 0 0 0 4px rgba(37,211,102,.14); }
+  .bc-search.is-full { flex: 1 1 240px; width: 100%; }
+  .bc-search.is-full input { width: 100%; }
+  .bc-live { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; background: #ecfdf5; padding: 6px 10px; font-size: 11px; font-weight: 800; color: #075E54; }
+
+  .bc-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 12px 18px; border-bottom: 1px solid #f1f5f9; scrollbar-width: none; }
+  .bc-tabs::-webkit-scrollbar { display: none; }
+  .bc-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid #e2e8f0; background: #fff; font-size: 12px; font-weight: 800; color: #475569; cursor: pointer; transition: all .18s ease; }
+  .bc-tab span { border-radius: 999px; background: #f1f5f9; padding: 1px 7px; font-size: 11px; color: #475569; }
+  .bc-tab.is-active { border-color: #25D366; background: #ecfdf5; color: #075E54; }
+  .bc-tab.is-active span { background: #25D366; color: #fff; }
+
+  .bc-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .bc-table { width: 100%; border-collapse: collapse; }
+  .bc-table thead { background: #f8fafc; }
+  .bc-table th { padding: 12px 18px; text-align: left; font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #64748b; white-space: nowrap; }
+  .bc-table td { padding: 14px 18px; vertical-align: middle; font-size: 14px; color: #334155; }
+  .bc-table tbody tr { border-top: 1px solid #f1f5f9; }
+  .bc-table tbody tr:hover { background: #f0fdf4; }
+  .bc-cell-center { text-align: center; padding: 40px 18px !important; }
+  .bc-campaign { display: flex; align-items: center; gap: 12px; min-width: 220px; }
+  .bc-campaign-icon { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: 14px; background: #ecfdf5; color: #075E54; }
+  .bc-campaign-icon svg { width: 20px; height: 20px; }
+  .bc-campaign-name { font-weight: 800; color: #0f172a; overflow-wrap: anywhere; }
+  .bc-campaign-type { margin-top: 2px; font-size: 11px; font-weight: 800; text-transform: capitalize; color: #128C7E; }
+  .bc-campaign-msg { margin-top: 5px; max-width: 420px; font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 6px; }
+  .bc-campaign-msg p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bc-audience b { display: block; font-size: 15px; font-weight: 800; color: #0f172a; }
+  .bc-audience span { font-size: 12px; color: #64748b; }
+  .bc-progress { min-width: 170px; }
+  .bc-progress-top { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 6px; }
+  .bc-progress-bar { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+  .bc-progress-bar > div { height: 100%; border-radius: 999px; background: #075E54; }
+  .bc-progress-sub { margin-top: 5px; font-size: 11px; color: #64748b; }
+  .bc-date { font-size: 13px; color: #475569; white-space: nowrap; }
+  .bc-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .bc-spin-inline { display: grid; place-items: center; width: 40px; height: 40px; color: #075E54; }
+  .bc-icon-btn { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: 12px; border: 1px solid transparent; background: transparent; cursor: pointer; transition: background .18s ease, color .18s ease; }
+  .bc-icon-btn svg { width: 19px; height: 19px; }
+  .bc-icon-btn.is-green { color: #15803d; }
+  .bc-icon-btn.is-green:hover { background: #dcfce7; }
+  .bc-icon-btn.is-blue { color: #1d4ed8; }
+  .bc-icon-btn.is-blue:hover { background: #dbeafe; }
+  .bc-icon-btn.is-amber { color: #b45309; }
+  .bc-icon-btn.is-amber:hover { background: #fef3c7; }
+  .bc-icon-btn.is-rose { color: #be123c; }
+  .bc-icon-btn.is-rose:hover { background: #ffe4e6; }
+  .bc-icon-btn.is-slate { color: #475569; }
+  .bc-icon-btn.is-slate:hover { background: #f1f5f9; }
+  .bc-icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+  .bc-empty svg { width: 40px; height: 40px; color: #cbd5e1; margin: 0 auto; }
+  .bc-empty b { display: block; margin-top: 10px; font-size: 15px; color: #0f172a; }
+  .bc-empty p { margin: 4px 0 0; font-size: 13px; color: #64748b; }
+
+  .bc-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid #f1f5f9; font-size: 13px; color: #64748b; }
+  .bc-pager p { margin: 0; }
+  .bc-pager-btns { display: flex; gap: 8px; }
+  .bc-pager button { min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid #e2e8f0; background: #fff; font-size: 13px; font-weight: 700; color: #334155; cursor: pointer; }
+  .bc-pager button:disabled { opacity: .45; cursor: not-allowed; }
+
+  .bc-drawer { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: flex-end; background: rgba(15,23,42,.4); backdrop-filter: blur(3px); }
+  .bc-drawer-panel { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; background: #fff; box-shadow: -24px 0 60px rgba(15,23,42,.18); min-width: 0; }
+  .bc-drawer-head { padding: 18px 20px; border-bottom: 1px solid #e2e8f0; }
+  .bc-drawer-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .bc-drawer-title h2 { margin: 4px 0 0; font-size: 20px; font-weight: 800; color: #0f172a; overflow-wrap: anywhere; }
+  .bc-drawer-title p { margin: 4px 0 0; font-size: 13px; color: #64748b; }
+  .bc-report-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+  .bc-report-stat { border-radius: 14px; padding: 10px 12px; }
+  .bc-report-stat span { display: block; font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+  .bc-report-stat b { display: block; margin-top: 2px; font-size: 20px; font-weight: 800; }
+  .bc-report-stat.is-slate { background: #f1f5f9; color: #334155; }
+  .bc-report-stat.is-blue { background: #dbeafe; color: #1d4ed8; }
+  .bc-report-stat.is-green { background: #dcfce7; color: #15803d; }
+  .bc-report-stat.is-emerald { background: #d1fae5; color: #047857; }
+  .bc-report-stat.is-rose { background: #ffe4e6; color: #be123c; }
+
+  .bc-drawer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid #e2e8f0; }
+  .bc-drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .bc-select { height: 44px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; padding: 0 12px; font-size: 13px; font-weight: 700; color: #334155; outline: none; max-width: 100%; }
+  .bc-select:focus { border-color: #25D366; }
+  .bc-chip-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid #e2e8f0; background: #fff; font-size: 12px; font-weight: 800; color: #334155; cursor: pointer; transition: all .18s ease; white-space: nowrap; }
+  .bc-chip-btn svg { width: 16px; height: 16px; }
+  .bc-chip-btn:hover { border-color: #a7f3d0; color: #075E54; }
+  .bc-chip-btn.is-rose { border-color: #fecdd3; background: #fff1f2; color: #be123c; }
+  .bc-chip-btn.is-blue { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
+  .bc-chip-btn.is-amber { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+
+  .bc-drawer-body { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
+  .bc-report-table { width: 100%; border-collapse: collapse; min-width: 860px; }
+  .bc-report-table thead { position: sticky; top: 0; z-index: 1; background: #f8fafc; }
+  .bc-report-table th { padding: 12px 16px; text-align: left; font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #64748b; white-space: nowrap; }
+  .bc-report-table td { padding: 14px 16px; vertical-align: top; font-size: 12px; line-height: 1.5; color: #475569; border-top: 1px solid #f1f5f9; }
+  .bc-report-table tbody tr:hover { background: #f8fafc; }
+  .bc-recipient-name { font-size: 14px; font-weight: 800; color: #0f172a; }
+  .bc-recipient-phone { margin-top: 2px; font-size: 12px; font-weight: 600; color: #64748b; }
+  .bc-error-title { color: #be123c; font-weight: 800; }
+  .bc-error-note { display: block; margin-top: 4px; font-weight: 700; color: #b45309; }
+  .bc-timeline div { white-space: nowrap; }
+  .bc-timeline b { color: #334155; }
+  .bc-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; color: #64748b; }
+  .bc-report-empty { padding: 48px 18px; text-align: center; font-size: 13px; font-weight: 700; color: #64748b; }
+  .bc-spinner { width: 36px; height: 36px; border-radius: 999px; border: 4px solid #075E54; border-top-color: transparent; animation: bc-spin .8s linear infinite; margin: 0 auto; }
+  @keyframes bc-spin { to { transform: rotate(360deg); } }
+
+  .bc-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 800; text-transform: capitalize; white-space: nowrap; }
+  .bc-badge.is-draft { background: #e0f2fe; color: #075985; }
+  .bc-badge.is-scheduled { background: #fef3c7; color: #92400e; }
+  .bc-badge.is-processing { background: #d1fae5; color: #065f46; }
+  .bc-badge.is-completed { background: #dcfce7; color: #166534; }
+  .bc-badge.is-failed { background: #ffe4e6; color: #be123c; }
+  .bc-badge.is-cancelled { background: #f1f5f9; color: #475569; }
+  .bc-badge.is-pending { background: #f1f5f9; color: #334155; }
+  .bc-badge.is-sent { background: #dbeafe; color: #1d4ed8; }
+  .bc-badge.is-delivered { background: #dcfce7; color: #15803d; }
+  .bc-badge.is-read { background: #d1fae5; color: #047857; }
+  .bc-badge.is-skipped { background: #fef3c7; color: #92400e; }
+
+  .bc-bar-fill.bg-sky-500 { background: #0ea5e9; }
+  .bc-bar-fill.bg-amber-400 { background: #fbbf24; }
+  .bc-bar-fill.bg-emerald-500 { background: #10b981; }
+  .bc-bar-fill.bg-green-600 { background: #16a34a; }
+  .bc-bar-fill.bg-rose-500 { background: #f43f5e; }
+
+  @media (max-width: 1180px) {
+    .bc-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .bc-overview { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .bc-head h1 { font-size: 24px; }
+    .bc-head-actions { width: 100%; }
+    .bc-head-actions .bc-btn { flex: 1 1 0; }
+    .bc-connect { flex-direction: column; }
+    .bc-connect-btn { width: 100%; }
+    .bc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .bc-tools { width: 100%; }
+    .bc-search { width: 100%; }
+    .bc-search input { width: 100%; }
+    .bc-card { padding: 14px; }
+    .bc-history-head { padding: 14px; }
+    .bc-tabs { padding: 10px 14px; }
+    .bc-pager { padding: 12px 14px; }
+    .bc-drawer-tools { flex-direction: column; align-items: stretch; padding: 12px 14px; }
+    .bc-drawer-head { padding: 14px; }
+    .bc-drawer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bc-select { width: 100%; }
+    .bc-report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bc-campaign { min-width: 0; }
+    .bc-campaign-msg { max-width: 100%; }
+    .bc-campaign-msg p { white-space: normal; }
+    .bc-progress { min-width: 0; width: 100%; }
+    .bc-timeline div { white-space: normal; }
+    .bc-actions { flex-wrap: wrap; }
+    .bc-pager { flex-direction: column; align-items: stretch; }
+    .bc-pager-btns { justify-content: space-between; }
+    .bc-pager-btns button { flex: 1 1 0; }
+    .bc-drawer-panel { max-width: 100%; }
+    .bc-drawer-actions .bc-chip-btn, .bc-drawer-actions .bc-select { width: 100%; }
+    table.bc-table td.bc-cell-center { display: block !important; text-align: center !important; padding: 32px 14px !important; }
+    table.bc-table td.bc-cell-center > * { max-width: 100%; }
+    table.bc-table td[data-label="Actions"] { justify-content: space-between !important; }
+    table.bc-table td[data-label="Progress"] > * { max-width: 62%; }
+  }
+  @media (max-width: 420px) {
+    .bc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .bc-stat { padding: 12px; }
+    .bc-stat b { font-size: 20px; }
+  }
+`;
