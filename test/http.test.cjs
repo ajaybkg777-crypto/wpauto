@@ -29,6 +29,19 @@ test('readiness returns 503 when the database is disconnected', async () => {
   assert.equal((await response.json()).success, false);
 });
 
+test('the deployed login page can complete the authentication preflight', async () => {
+  const response = await fetch(`${base}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://wpauto-nine.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type'
+    }
+  });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get('access-control-allow-origin'), 'https://wpauto-nine.vercel.app');
+});
+
 test('unknown routes return a JSON 404 instead of 500', async () => {
   const response = await fetch(`${base}/api/nonexistent`);
   assert.equal(response.status, 404);

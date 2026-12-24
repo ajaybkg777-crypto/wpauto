@@ -1,8 +1,13 @@
 function isAllowedOrigin(origin, env = process.env) {
   if (!origin) return true;
   const normalized = String(origin).trim().replace(/\/+$/, '');
-  const allowed = (env.CORS_ORIGINS || env.FRONTEND_URL || '')
-    .split(',').map((value) => value.trim().replace(/\/+$/, '')).filter(Boolean);
+  const allowed = [
+    // Existing production application. Keep this exact origin available when
+    // an older deployment still has a stale FRONTEND_URL/CORS_ORIGINS value.
+    'https://wpauto-nine.vercel.app',
+    ...String(env.CORS_ORIGINS || '').split(','),
+    ...String(env.FRONTEND_URL || '').split(',')
+  ].map((value) => value.trim().replace(/\/+$/, '')).filter(Boolean);
   if (allowed.includes(normalized)) return true;
   if (env.NODE_ENV === 'production') return false;
   try {

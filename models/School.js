@@ -175,11 +175,10 @@ const schoolSchema = new mongoose.Schema({
 });
 
 // Create slug before saving
-schoolSchema.pre('save', function(next) {
+schoolSchema.pre('save', function() {
   if (this.isModified('name') && !this.slug) {
     this.slug = this.name.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-');
   }
-  next();
 });
 
 // Reset daily message count if new day

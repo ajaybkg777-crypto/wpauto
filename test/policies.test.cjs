@@ -22,6 +22,17 @@ test('development CORS supports loopback and explicitly enabled tunnels', () => 
   assert.equal(isAllowedOrigin('https://demo.trycloudflare.com.attacker.example', { CORS_ALLOW_TUNNELS: 'true' }), false);
 });
 
+test('production CORS supports the existing application and both explicit origin settings', () => {
+  const env = {
+    NODE_ENV: 'production', CORS_ORIGINS: 'https://old.example', FRONTEND_URL: 'https://custom.example/'
+  };
+  assert.equal(isAllowedOrigin('https://wpauto-nine.vercel.app', env), true);
+  assert.equal(isAllowedOrigin('https://custom.example', env), true);
+  assert.equal(isAllowedOrigin('https://old.example', env), true);
+  assert.equal(isAllowedOrigin('https://wpauto-nine.vercel.app.attacker.example', env), false);
+  assert.equal(isAllowedOrigin('https://another-project.vercel.app', env), false);
+});
+
 test('async middleware forwards both synchronous exceptions and rejected promises', async () => {
   for (const fn of [() => { throw new Error('sync'); }, async () => { throw new Error('async'); }]) {
     let received;
