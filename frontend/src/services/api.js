@@ -1,18 +1,35 @@
 import axios from 'axios';
+import { normalizeApiUrl } from './apiUrl.mjs';
 
-const normalizeApiUrl = (value) => {
-  const raw = String(value || '/api').trim().replace(/\/+$/, '');
-  if (!raw || raw === '/') return '/api';
-  if (raw === '/api' || raw.endsWith('/api')) return raw;
-  if (/^https?:\/\//i.test(raw)) return `${raw}/api`;
-  return raw;
+const API_URL = normalizeApiUrl(import.meta.env.VITE_API_URL, window.location.hostname);
+
+const SESSION_EXPIRED_MESSAGES = new Set([
+  'Invalid token',
+  'Token expired',
+  'User not found',
+  'User account is deactivated',
+  'Not authorized to access this route'
+]);
+
+const TRANSIENT_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE_METHODS = new Set(['get', 'head', 'options']);
+const MEDIA_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+const shouldRetryRequest = (error) => {
+  const method = String(error.config?.method || 'get').toLowerCase();
+  const status = error.response?.status;
+  return RETRYABLE_METHODS.has(method)
+    && !axios.isCancel(error)
+    && Boolean(error.config)
+    && (TRANSIENT_STATUSES.has(status) || !error.response);
 };
-
-const API_URL = normalizeApiUrl(import.meta.env.VITE_API_URL);
 
 // Create axios instance
 const api = axios.create({
   baseURL: API_URL,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json'
   }
@@ -30,11 +47,35 @@ api.interceptors.request.use((config) => {
 // Handle errors
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
+  async (error) => {
+    const config = error.config || {};
+    const retryCount = config.__retryCount || 0;
+    if (retryCount < 2 && shouldRetryRequest(error)) {
+      config.__retryCount = retryCount + 1;
+      await sleep(700 * config.__retryCount);
+      return api(config);
+    }
+
+    const requestUrl = String(error.config?.url || '');
+    const isAuthFormRequest = [
+      '/auth/login',
+      '/auth/admin-login',
+      '/auth/register',
+      '/auth/otp/request',
+      '/auth/otp/verify'
+    ].some((path) => requestUrl.includes(path));
+
+    const message = error.response?.data?.message;
+    const isSessionExpired = error.response?.status === 401
+      && !isAuthFormRequest
+      && SESSION_EXPIRED_MESSAGES.has(message);
+
+    if (isSessionExpired) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }
@@ -117,8 +158,13 @@ export const chatbotAPI = {
 export const broadcastAPI = {
   getBroadcasts: (params) => api.get('/broadcasts', { params }),
   getBroadcast: (id) => api.get(`/broadcasts/${id}`),
+  uploadMedia: (data) => api.post('/broadcasts/upload-media', data, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: MEDIA_UPLOAD_TIMEOUT_MS
+  }),
   uploadImage: (data) => api.post('/broadcasts/upload-image', data, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: MEDIA_UPLOAD_TIMEOUT_MS
   }),
   createBroadcast: (data) => api.post('/broadcasts', data),
   updateBroadcast: (id, data) => api.put(`/broadcasts/${id}`, data),
@@ -132,7 +178,8 @@ export const broadcastAPI = {
 export const templateAPI = {
   getTemplates: () => api.get('/templates'),
   uploadImage: (data) => api.post('/templates/upload-image', data, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: MEDIA_UPLOAD_TIMEOUT_MS
   }),
   createTemplate: (data) => api.post('/templates', data),
   updateTemplate: (id, data) => api.put(`/templates/${id}`, data),

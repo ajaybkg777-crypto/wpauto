@@ -4,6 +4,7 @@ const AuthOtp = require('../models/AuthOtp');
 const { generateToken } = require('../middleware/auth');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { verifyGoogleCredential } = require('../services/googleAuthService');
 
 const normalizeEmail = (email = '') => String(email).trim().toLowerCase();
 const isOtpRequired = () => process.env.AUTH_OTP_REQUIRED === 'true';
@@ -170,9 +171,10 @@ exports.login = async (req, res, next) => {
 
     sendTokenResponse(user, 200, res);
   } catch (error) {
+    console.error('Login error:', error);
     res.status(500).json({
       success: false,
-      message: error.message
+      message: process.env.NODE_ENV === 'production' ? 'Login failed' : error.message
     });
   }
 };
@@ -220,9 +222,10 @@ exports.updateProfile = async (req, res, next) => {
       data: user
     });
   } catch (error) {
+    console.error('Update profile error:', error);
     res.status(500).json({
       success: false,
-      message: error.message
+      message: process.env.NODE_ENV === 'production' ? 'Failed to update profile' : error.message
     });
   }
 };
@@ -453,17 +456,22 @@ exports.googleLogin = async (req, res) => {
       });
     }
 
-    const { email, name, googleId, schoolName } = req.body;
-    const normalizedEmail = normalizeEmail(email);
+    const { schoolName } = req.body;
+    const identity = await verifyGoogleCredential(req.body.credential);
+    const normalizedEmail = normalizeEmail(identity.email);
+    const googleId = identity.sub;
+    const name = identity.name || normalizedEmail.split('@')[0];
 
-    if (!normalizedEmail || !googleId || !name) {
-      return res.status(400).json({
-        success: false,
-        message: 'Google login payload is incomplete'
-      });
+    let user = await User.findOne({ googleId, authProvider: 'google' }).populate('schoolId');
+    const emailUser = user ? null : await User.findOne({ email: normalizedEmail });
+
+    // Never link an existing account based only on its email address.
+    if (emailUser) {
+      return res.status(409).json({ success: false, message: 'This email is already registered. Sign in using your existing account.' });
     }
-
-    let user = await User.findOne({ email: normalizedEmail }).populate('schoolId');
+    if (user && !user.isActive) {
+      return res.status(401).json({ success: false, message: 'User account is deactivated' });
+    }
 
     if (user && user.authProvider === 'local') {
       return res.status(400).json({
@@ -507,9 +515,9 @@ exports.googleLogin = async (req, res) => {
 
     sendTokenResponse(user, 200, res);
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
-      message: error.message
+      message: error.statusCode ? error.message : 'Google sign-in failed. Please try again later.'
     });
   }
 };

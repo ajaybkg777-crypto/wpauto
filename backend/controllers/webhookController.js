@@ -643,18 +643,28 @@ exports.receiveWhatsAppMessage = async (req, res) => {
         return res.status(403).json({ success: false, message: 'Invalid Meta webhook signature' });
       }
 
-      await handleMetaWebhook(req.body.entry);
+      // Respond fast and process asynchronously to avoid Meta retries and timeouts.
+      setImmediate(() => {
+        handleMetaWebhook(req.body.entry).catch((error) => {
+          console.error('Meta webhook processing error:', error);
+        });
+      });
       return res.status(200).json({ success: true });
     }
 
-    // Handle different message types
-    if (type === 'message') {
-      await handleIncomingMessage(payload);
-    } else if (type === 'event') {
-      await handleStatusUpdate(payload);
+    // Legacy custom webhook payloads (message/event).
+    if (type === 'message' || type === 'event') {
+      setImmediate(() => {
+        const job = type === 'message'
+          ? handleIncomingMessage(payload)
+          : handleStatusUpdate(payload);
+        Promise.resolve(job).catch((error) => {
+          console.error('Legacy webhook processing error:', error);
+        });
+      });
     }
 
-    res.status(200).json({ success: true });
+    return res.status(200).json({ success: true });
   } catch (error) {
     console.error('Webhook error:', error);
     res.status(200).json({ success: true }); // Always return 200 to prevent retries
@@ -749,7 +759,13 @@ const handleMetaAccountEvent = async (change = {}, entry = {}) => {
 };
 
 const verifyMetaSignature = (req) => {
-  if (!process.env.META_APP_SECRET) return true;
+  if (!process.env.META_APP_SECRET) {
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[WEBHOOK] META_APP_SECRET is not configured; rejecting unsigned webhook in production');
+      return false;
+    }
+    return true;
+  }
 
   const signature = req.get('x-hub-signature-256');
   if (!signature || !req.rawBody) return false;
@@ -783,12 +799,31 @@ const handleIncomingMessage = async (payload) => {
   }
   webhookLog('school found', { schoolId: school._id.toString(), schoolName: school.name });
 
-  // Find or create lead
-  const lead = await Lead.findOrCreate(school._id, phone, {
-    name: name || phone,
-    source: 'whatsapp_inbound',
-    status: 'new'
-  });
+  // Multi-instance webhooks: Meta re-delivers the same message when it does not
+  // receive a 200 in time. Skip the duplicate so the bot never replies twice.
+  if (metaMessageId) {
+    const duplicate = await Message.exists({ schoolId: school._id, metaMessageId });
+    if (duplicate) {
+      webhookLog('duplicate meta message ignored', { metaMessageId });
+      return;
+    }
+  }
+
+  // Find or create lead. A racing concurrent event for a brand new contact
+  // can trip the unique (schoolId, phone) index; retry the lookup instead of
+  // dropping the message.
+  let lead;
+  try {
+    lead = await Lead.findOrCreate(school._id, phone, {
+      name: name || phone,
+      source: 'whatsapp_inbound',
+      status: 'new'
+    });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    lead = await Lead.findOne({ schoolId: school._id, phone });
+    if (!lead) throw error;
+  }
 
   if (flowResponse) {
     webhookLog('flow submission received', {
@@ -1005,8 +1040,31 @@ const processChatbot = async (schoolId, lead, message) => {
           };
 
           const answerKey = currentStep.saveAnswerAs || currentStep.save_as || currentStep.id;
-          if (answerKey) {
-            update.$set.notes = `${activeLead.notes ? `${activeLead.notes}\n` : ''}${answerKey}: ${normalizedPhone || message}`;
+          const answerValue = normalizedPhone || message;
+          const canStoreAnswer = !phoneStep || Boolean(normalizedPhone);
+          if (answerKey && canStoreAnswer) {
+            const previousNotes = String(activeLead.notes || '');
+            // Keep the lead notes bounded: drop the oldest lines if the lead
+            // has accumulated a long flow history.
+            const nextLine = `${answerKey}: ${answerValue}`;
+            const notes = previousNotes ? `${previousNotes}\n${nextLine}` : nextLine;
+            update.$set.notes = notes.length > 20000 ? notes.slice(-20000) : notes;
+          }
+
+          if (phoneStep) {
+            update.$addToSet = { tags: { $each: ['contact_number_captured'] } };
+          }
+
+          if (!nextStep) {
+            // Terminal flow step: mark completion so the team can filter on it.
+            await Lead.findByIdAndUpdate(activeLead._id, {
+              $addToSet: { tags: { $each: ['flow-completed', flowRule.keyword] } }
+            });
+          } else {
+            // Flow trigger analytics.
+            flowRule.triggerCount += 1;
+            flowRule.lastTriggered = new Date();
+            await flowRule.save();
           }
 
           await Lead.findByIdAndUpdate(activeLead._id, update);
@@ -1108,6 +1166,10 @@ const processChatbot = async (schoolId, lead, message) => {
     for (const rule of rules) {
       let matched = false;
       
+      if (rule.isFallback || !rule.keyword) {
+        continue;
+      }
+
       if (rule.matchType === 'exact') {
         matched = intentText === rule.keyword.toLowerCase() || isCloseMatch(intentText, rule.keyword);
       } else if (rule.matchType === 'contains') {
@@ -1155,31 +1217,31 @@ const processChatbot = async (schoolId, lead, message) => {
       }
     }
 
-    // If no keyword match, send main menu (always respond)
+    // If no keyword match, prefer the configured fallback rule; only fall
+    // back to the main menu when the school has not defined a fallback.
     if (!response) {
-      const mainMenuRule = rules.find(rule => rule.keyword === 'hi');
-      if (mainMenuRule) {
-        webhookLog('no rule matched, using hi menu');
-        response = mainMenuRule.response;
-        matchedRule = mainMenuRule;
-        await applyChatbotActions(lead._id, mainMenuRule.actions);
-        
-        // Update trigger count
-        mainMenuRule.triggerCount += 1;
-        mainMenuRule.lastTriggered = new Date();
-        await mainMenuRule.save();
+      const fallbackRule = rules.find((rule) => rule.isFallback) || await ChatbotRule.findOne({
+        schoolId,
+        isActive: true,
+        isFallback: true
+      });
+
+      if (fallbackRule) {
+        webhookLog('no rule matched, using fallback');
+        response = fallbackRule.fallbackMessage || fallbackRule.response;
+        matchedRule = fallbackRule;
       } else {
-        // Fallback if no main menu rule
-        const fallbackRule = await ChatbotRule.findOne({ 
-          schoolId, 
-          isActive: true,
-          isFallback: true 
-        });
-        
-        if (fallbackRule) {
-          webhookLog('no rule matched, using fallback');
-          response = fallbackRule.fallbackMessage || fallbackRule.response;
-          matchedRule = fallbackRule;
+        const mainMenuRule = rules.find((rule) => rule.keyword === 'hi');
+        if (mainMenuRule) {
+          webhookLog('no rule matched, using hi menu');
+          response = mainMenuRule.response;
+          matchedRule = mainMenuRule;
+          await applyChatbotActions(lead._id, mainMenuRule.actions);
+
+          // Update trigger count
+          mainMenuRule.triggerCount += 1;
+          mainMenuRule.lastTriggered = new Date();
+          await mainMenuRule.save();
         }
       }
     }
@@ -1209,8 +1271,29 @@ const processChatbot = async (schoolId, lead, message) => {
 // @access  Public
 exports.verifyWebhook = async (req, res) => {
   try {
+    // Only allow redirecting to our own frontend / app origins. Accepting an
+    // arbitrary callbackUrl here would be an open redirect usable for phishing
+    // from a link that looks like our own API domain.
     if (req.query.state && req.query.callbackUrl) {
-      const callbackUrl = new URL(req.query.callbackUrl);
+      let callbackUrl;
+      try {
+        callbackUrl = new URL(req.query.callbackUrl);
+      } catch (error) {
+        return res.status(400).json({ success: false, message: 'Invalid callbackUrl' });
+      }
+
+      const allowedRedirectOrigins = [
+        process.env.FRONTEND_URL,
+        process.env.APP_BASE_URL,
+        ...(process.env.CORS_ORIGINS || '').split(',')
+      ]
+        .map((value) => String(value || '').trim().replace(/\/+$/, ''))
+        .filter(Boolean);
+
+      const origin = callbackUrl.origin.replace(/\/+$/, '');
+      if (!allowedRedirectOrigins.length || !allowedRedirectOrigins.includes(origin)) {
+        return res.status(400).json({ success: false, message: 'callbackUrl origin is not allowed' });
+      }
 
       Object.entries(req.query).forEach(([key, value]) => {
         if (key !== 'callbackUrl' && key !== 'redirectUrl') {
@@ -1225,17 +1308,23 @@ exports.verifyWebhook = async (req, res) => {
     const token = req.query['hub.verify_token'] || req.query.token;
     const challenge = req.query['hub.challenge'] || req.query.challenge;
 
-    if (mode === 'subscribe' && token === process.env.META_VERIFY_TOKEN) {
+    if (mode === 'subscribe' && process.env.META_VERIFY_TOKEN && token === process.env.META_VERIFY_TOKEN) {
       return res.status(200).send(challenge);
     }
 
-    if (mode === 'verify') {
-      // Verify webhook token
-      const school = await School.findOne({ 
-        'whatsapp.webhookSecret': token 
+    if (mode === 'verify' && token) {
+      // Per-school legacy verification token. Constant-time compare against the
+      // stored secret rather than a direct Mongo equality on attacker input.
+      const candidateSchools = await School.find({ 'whatsapp.webhookSecret': { $exists: true, $ne: '' } })
+        .select('whatsapp.webhookSecret')
+        .lean();
+      const expected = Buffer.from(String(token));
+      const matched = candidateSchools.some((school) => {
+        const stored = Buffer.from(String(school?.whatsapp?.webhookSecret || ''));
+        return stored.length === expected.length && crypto.timingSafeEqual(stored, expected);
       });
 
-      if (school) {
+      if (matched) {
         return res.status(200).send(challenge);
       }
     }
@@ -1244,7 +1333,7 @@ exports.verifyWebhook = async (req, res) => {
   } catch (error) {
     res.status(500).json({
       success: false,
-      message: error.message
+      message: process.env.NODE_ENV === 'production' ? 'Webhook verification failed' : error.message
     });
   }
 };

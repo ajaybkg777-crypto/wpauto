@@ -75,7 +75,7 @@ const sendChatbotError = (res, error, label = 'Chatbot error') => {
 
   return res.status(500).json({
     success: false,
-    message: error.message || 'Failed to process chatbot request'
+    message: (process.env.NODE_ENV === 'production' ? 'Failed to process chatbot request' : error.message) || 'Failed to process chatbot request'
   });
 };
 
@@ -719,24 +719,34 @@ exports.updateRule = async (req, res) => {
       }
     }
 
-    rule = await ChatbotRule.findByIdAndUpdate(
-      req.params.id,
-      {
-        keyword: normalizedKeyword || undefined,
-        ruleType,
-        title,
-        response,
-        responseType,
-        mediaUrl,
-        quickReplies,
-        actions: sanitizeActions(actions),
-        flow: ruleType === 'flow' ? sanitizeFlow(flow) : undefined,
-        matchType,
-        isActive,
-        isFallback,
-        fallbackMessage,
-        priority
-      },
+    // Partial update only. Fields omitted by the client must stay untouched so
+    // a partial toggle/edit never wipes actions, flow steps, or media.
+    const update = {};
+    const assign = (key, value) => {
+      if (value !== undefined) update[key] = value;
+    };
+
+    if (normalizedKeyword && normalizedKeyword !== rule.keyword) update.keyword = normalizedKeyword;
+    if (isFallback !== undefined) {
+      update.isFallback = Boolean(isFallback);
+      update.keyword = isFallback ? '__fallback__' : (normalizedKeyword || rule.keyword);
+    }
+    assign('ruleType', ruleType);
+    assign('title', title);
+    assign('response', response);
+    assign('responseType', responseType);
+    assign('mediaUrl', mediaUrl);
+    assign('quickReplies', quickReplies);
+    if (actions !== undefined) update.actions = sanitizeActions(actions);
+    if (flow !== undefined) update.flow = (ruleType || rule.ruleType) === 'flow' ? sanitizeFlow(flow) : undefined;
+    assign('matchType', matchType);
+    assign('isActive', isActive);
+    assign('fallbackMessage', fallbackMessage);
+    assign('priority', priority);
+
+    rule = await ChatbotRule.findOneAndUpdate(
+      { _id: req.params.id, schoolId: req.schoolId },
+      { $set: update },
       { new: true, runValidators: true }
     );
 

@@ -4,15 +4,17 @@ services:
     env: node
     rootDir: backend
     plan: free
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: npm run start
-    healthCheckPath: /api/health
+    healthCheckPath: /api/ready
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: ENABLE_SCHEDULER
         value: "true"
+      - key: RATE_LIMIT_MAX
+        value: "1000"
       - key: WHATSAPP_SEND_RETRIES
         value: "5"
       - key: WHATSAPP_SEND_RETRY_DELAY_MS

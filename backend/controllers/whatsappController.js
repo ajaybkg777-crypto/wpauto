@@ -1,4 +1,4 @@
-const { createWhatsAppService } = require('../services/whatsappService');
+const { createWhatsAppService, invalidateWhatsAppCache } = require('../services/whatsappService');
 const Lead = require('../models/Lead');
 const School = require('../models/School');
 const User = require('../models/User');
@@ -354,6 +354,24 @@ const createStarterAutomation = async (schoolId) => {
     },
     {
       schoolId,
+      keyword: 'fees',
+      title: 'Fee structure reply',
+      response: 'Please share the class name. Our admission team will send the latest fee structure.',
+      actions: { addTags: ['Fees Requested'], setStatus: 'pending' },
+      matchType: 'contains',
+      priority: 80
+    },
+    {
+      schoolId,
+      keyword: 'counselor',
+      title: 'Counselor callback',
+      response: 'Thanks. Our counselor will call you back shortly.',
+      actions: { addTags: ['Counselor Requested'], setStatus: 'follow_up' },
+      matchType: 'contains',
+      priority: 70
+    },
+    {
+      schoolId,
       keyword: '__fallback__',
       title: 'Fallback reply',
       response: 'Thanks for messaging us. Please reply 1 for admission, 2 for fees, or 3 for callback.',
@@ -510,6 +528,7 @@ exports.connectConfiguredAccount = async (req, res) => {
       accountUpdate,
       { upsert: true, new: true }
     );
+    invalidateWhatsAppCache(req.schoolId);
 
     await ensureWabaWebhookSubscription(accountUpdate.wabaId, process.env.META_SYSTEM_USER_ACCESS_TOKEN);
     await createStarterAutomation(school._id);
@@ -607,6 +626,7 @@ exports.handleOnboardingCallback = async (req, res) => {
     school.whatsapp.lastOnboardingEventAt = new Date();
 
     await school.save();
+    invalidateWhatsAppCache(schoolId);
     await ensureWabaWebhookSubscription(school.whatsapp.wabaId, exchangedToken);
 
     const accountUpdate = {
@@ -642,7 +662,7 @@ exports.handleOnboardingCallback = async (req, res) => {
 
     if (req.method === 'GET') {
       const status = school.whatsapp.isConnected ? 'connected' : 'pending';
-      return res.redirect(`${getFrontendBaseUrl()}/whatsapp-setup?whatsapp=${status}`);
+      return res.redirect(`${getFrontendBaseUrl().replace(/\/$/, '')}/whatsapp-setup?whatsapp=${status}`);
     }
 
     res.status(200).json({

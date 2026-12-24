@@ -195,7 +195,7 @@ export default function Leads() {
           ? ` (${result.skipped || 0} skipped, ${result.duplicates || 0} duplicates, ${result.errors || 0} errors)`
           : '';
         toast.success(`${result.imported || leads.length} contacts imported${skippedText}`);
-        await Promise.all([fetchLeads(), fetchStats()]);
+        await Promise.allSettled([fetchLeads(), fetchStats()]);
       } catch (error) {
         toast.error(error.response?.data?.message || 'Failed to import CSV');
       } finally {
@@ -224,7 +224,7 @@ export default function Leads() {
       setShowModal(false);
       setEditingLead(null);
       setFormData({ name: '', phone: '', email: '', status: 'new', tags: '', notes: '' });
-      await Promise.all([fetchLeads(), fetchStats()]);
+      await Promise.allSettled([fetchLeads(), fetchStats()]);
     } catch (error) {
       toast.error(error.response?.data?.message || 'Failed to save lead');
     }
@@ -248,7 +248,7 @@ export default function Leads() {
     try {
       await leadAPI.deleteLead(id);
       toast.success('Lead deleted successfully');
-      await Promise.all([fetchLeads(), fetchStats()]);
+      await Promise.allSettled([fetchLeads(), fetchStats()]);
     } catch (error) {
       toast.error('Failed to delete lead');
     }
@@ -278,7 +278,7 @@ export default function Leads() {
       toast.success(`${deleted} contact(s) deleted from DB`);
       setSelectedIds([]);
       setPagination((current) => ({ ...current, page: 1 }));
-      await Promise.all([fetchLeads(), fetchStats()]);
+      await Promise.allSettled([fetchLeads(), fetchStats()]);
     } catch (error) {
       toast.error(error.response?.data?.message || 'Failed to bulk delete contacts');
     }
@@ -568,7 +568,7 @@ export default function Leads() {
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className="mobile-card-table w-full">
             <thead className="table-header">
               <tr>
                 <th className="px-6 py-4">
@@ -606,7 +606,7 @@ export default function Leads() {
               ) : (
                 leads.map((lead) => (
                   <tr key={lead._id} className="hover:bg-emerald-50/70">
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4" data-label="">
                       <input
                         type="checkbox"
                         checked={selectedIdSet.has(lead._id)}
@@ -615,7 +615,7 @@ export default function Leads() {
                         aria-label={`Select ${lead.name || lead.phone}`}
                       />
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4" data-label="Contact">
                       <div className="flex items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-primary text-sm font-bold text-white">
                           {String(lead.name || 'C').charAt(0).toUpperCase()}
@@ -626,13 +626,13 @@ export default function Leads() {
                         </div>
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-gray-600">{lead.phone}</td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4 text-gray-600" data-label="Phone">{lead.phone}</td>
+                    <td className="px-6 py-4" data-label="Status">
                       <span className={`badge ${getStatusBadge(lead.status)}`}>
                         {lead.status?.replace('_', ' ')}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-gray-600">
+                    <td className="px-6 py-4 text-gray-600" data-label="Tags">
                       <div className="flex max-w-xs flex-wrap gap-1">
                         {lead.tags?.length ? lead.tags.slice(0, 3).map((tag) => (
                           <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">
@@ -642,12 +642,12 @@ export default function Leads() {
                         )) : '-'}
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-gray-600 capitalize">{lead.source?.replace('_', ' ')}</td>
-                    <td className="px-6 py-4 text-gray-600 max-w-xs truncate">{lead.lastMessage || '-'}</td>
-                    <td className="px-6 py-4 text-gray-600">
+                    <td className="px-6 py-4 text-gray-600 capitalize" data-label="Source">{lead.source?.replace('_', ' ')}</td>
+                    <td className="px-6 py-4 text-gray-600 max-w-xs truncate" data-label="Last Message">{lead.lastMessage || '-'}</td>
+                    <td className="px-6 py-4 text-gray-600" data-label="Date">
                       {new Date(lead.createdAt).toLocaleDateString()}
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4" data-label="Actions">
                       <div className="flex items-center gap-2">
                         <Link to={`/leads/${lead._id}`} className="rounded-lg p-2 text-gray-400 hover:bg-emerald-50 hover:text-primary">
                           <EyeIcon className="w-5 h-5" />

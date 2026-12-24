@@ -1,4 +1,8 @@
 const META_ERROR_HINTS = {
+  132001: {
+    reason: 'Template name and language do not match an approved Meta template. Sync templates from Meta, then select the approved template again.',
+    retryable: false
+  },
   131026: {
     reason: 'Message undeliverable. The number may not be reachable on WhatsApp or cannot receive this message.',
     retryable: false

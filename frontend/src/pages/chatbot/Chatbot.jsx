@@ -910,11 +910,11 @@ export default function FlowBuilder({ initialFlow, onChange, readOnly = false })
     } else {
       loadDemo();
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     onChange?.(flowToApiPayload(nodes, edges));
-  }, [nodes, edges]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nodes, edges]);
 
   const getSvgPoint = useCallback((clientX, clientY) => {
     const rect = wrapRef.current?.getBoundingClientRect();

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './context/AuthContext';
@@ -5,26 +6,26 @@ import PrivateRoute from './components/layout/PrivateRoute';
 import DashboardLayout from './components/layout/DashboardLayout';
 
 // Pages
-import Landing from './pages/landing/Landing';
-import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
-import Dashboard from './pages/dashboard/Dashboard';
-import Leads from './pages/leads/Leads';
-import LeadDetail from './pages/leads/LeadDetail';
-import Broadcast from './pages/broadcast/Broadcast';
-import CreateBroadcast from './pages/broadcast/CreateBroadcast';
-import Chatbot from './pages/chatbot/Chatbot';
-import Templates from './pages/templates/Templates';
-import Flows from './pages/flows/Flows';
-import Subscription from './pages/subscription/Subscription';
-import Settings from './pages/dashboard/Settings';
-import WhatsAppSetup from './pages/dashboard/WhatsAppSetup';
-import Analytics from './pages/dashboard/Analytics';
-import LiveChat from './pages/chat/LiveChat';
+const Landing = lazy(() => import('./pages/landing/Landing'));
+const Login = lazy(() => import('./pages/auth/Login'));
+const Register = lazy(() => import('./pages/auth/Register'));
+const Dashboard = lazy(() => import('./pages/dashboard/Dashboard'));
+const Leads = lazy(() => import('./pages/leads/Leads'));
+const LeadDetail = lazy(() => import('./pages/leads/LeadDetail'));
+const Broadcast = lazy(() => import('./pages/broadcast/Broadcast'));
+const CreateBroadcast = lazy(() => import('./pages/broadcast/CreateBroadcast'));
+const Chatbot = lazy(() => import('./pages/chatbot/Chatbot'));
+const Templates = lazy(() => import('./pages/templates/Templates'));
+const Flows = lazy(() => import('./pages/flows/Flows'));
+const Subscription = lazy(() => import('./pages/subscription/Subscription'));
+const Settings = lazy(() => import('./pages/dashboard/Settings'));
+const WhatsAppSetup = lazy(() => import('./pages/dashboard/WhatsAppSetup'));
+const Analytics = lazy(() => import('./pages/dashboard/Analytics'));
+const LiveChat = lazy(() => import('./pages/chat/LiveChat'));
 
 function App() {
   return (
-    <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Router>
       <AuthProvider>
         <Toaster 
           position="top-right" 
@@ -36,6 +37,7 @@ function App() {
             },
           }}
         />
+        <Suspense fallback={<div role="status" aria-live="polite" className="min-h-[50vh] flex items-center justify-center text-primary">Loading your workspace?</div>}>
         <Routes>
           {/* Public Routes */}
           <Route path="/" element={<Landing />} />
@@ -66,6 +68,7 @@ function App() {
           {/* Catch all */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </AuthProvider>
     </Router>
   );

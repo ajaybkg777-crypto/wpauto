@@ -18,7 +18,7 @@ export default function DashboardLayout() {
   return (
     <div className="min-h-screen app-shell">
       <Sidebar />
-      <main className="lg:ml-64 min-h-screen">
+      <main className="min-w-0 overflow-x-hidden lg:ml-64 min-h-screen">
         <div className="dashboard-content">
           <Outlet />
         </div>

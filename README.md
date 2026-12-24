@@ -161,6 +161,16 @@ ADMIN_PASSWORD=replace-with-a-strong-private-password
 
 ## Useful Commands
 
+Use Node.js 24 LTS. Automated validation and deployment notes are in [backend/QUALITY.md](backend/QUALITY.md) and [frontend/QUALITY.md](frontend/QUALITY.md).
+
+```bash
+npm --prefix backend run check
+npm --prefix backend test
+npm --prefix frontend run lint
+npm --prefix frontend test
+npm --prefix frontend run build
+```
+
 ```bash
 # Backend syntax check
 node --check backend/server.js

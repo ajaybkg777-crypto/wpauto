@@ -2,8 +2,14 @@ const Template = require('../models/Template');
 const WhatsAppAccount = require('../models/WhatsAppAccount');
 const School = require('../models/School');
 const { decryptSecret } = require('../utils/tokenVault');
-const { uploadFileToCloudinary } = require('../services/cloudinaryService');
+const { isCloudinaryConfigured, uploadFileToCloudinary } = require('../services/cloudinaryService');
 const fs = require('fs');
+
+const MEDIA_SIZE_LIMITS = {
+  image: { bytes: 25 * 1024 * 1024, label: '25MB' },
+  video: { bytes: 16 * 1024 * 1024, label: '16MB' },
+  document: { bytes: 25 * 1024 * 1024, label: '25MB' }
+};
 
 const getPublicAssetUrl = (assetPath) => {
   if (!assetPath) return '';
@@ -522,8 +528,7 @@ const fetchMetaTemplates = async (schoolId) => {
 const findMetaTemplate = async (template) => {
   const metaTemplates = await fetchMetaTemplates(template.schoolId);
   return metaTemplates.find((item) => item.id === template.metaTemplateId)
-    || metaTemplates.find((item) => item.name === template.name && (!template.language || item.language === template.language))
-    || metaTemplates.find((item) => item.name === template.name);
+    || metaTemplates.find((item) => item.name === template.name && (!template.language || item.language === template.language));
 };
 
 const deleteTemplateFromMeta = async (template) => {
@@ -600,8 +605,7 @@ exports.syncTemplates = async (req, res) => {
 
     for (const template of templates) {
       const metaTemplate = metaById.get(template.metaTemplateId)
-        || metaByName.get(`${template.name}:${template.language}`)
-        || metaTemplates.find((item) => item.name === template.name);
+        || metaByName.get(`${template.name}:${template.language}`);
 
       if (metaTemplate) {
         applyMetaTemplateStatus(template, metaTemplate);
@@ -741,22 +745,50 @@ exports.uploadTemplateImage = async (req, res) => {
       });
     }
 
-    let cloudinary = null;
-    try {
-      cloudinary = await uploadFileToCloudinary(req.file, {
-        folder: `waauto/${req.schoolId}/templates`
-      });
-    } catch (error) {
-      console.warn('Cloudinary template upload failed, using local upload:', error.message);
-    }
-
-    const localUrl = `/uploads/templates/${req.file.filename}`;
-    const url = cloudinary?.url || localUrl;
     const mediaType = req.file.mimetype.startsWith('image/')
       ? 'image'
       : req.file.mimetype.startsWith('video/')
         ? 'video'
         : 'document';
+    const limit = MEDIA_SIZE_LIMITS[mediaType] || MEDIA_SIZE_LIMITS.document;
+    if (req.file.size > limit.bytes) {
+      return res.status(400).json({
+        success: false,
+        message: `${mediaType.charAt(0).toUpperCase() + mediaType.slice(1)} must be ${limit.label} or less for Meta WhatsApp.`
+      });
+    }
+    if (mediaType === 'video' && process.env.NODE_ENV === 'production' && !isCloudinaryConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Video templates need Cloudinary in production. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET, then upload again.'
+      });
+    }
+
+    let cloudinary = null;
+    try {
+      cloudinary = await uploadFileToCloudinary(req.file, {
+        folder: `waauto/${req.schoolId}/templates`,
+        resourceType: mediaType === 'document' ? 'raw' : mediaType,
+        eager: mediaType === 'video' ? 'f_mp4,vc_h264,ac_aac,q_auto' : undefined
+      });
+    } catch (error) {
+      console.warn('Cloudinary template upload failed, using local upload:', error.message);
+      if (mediaType === 'video' && process.env.NODE_ENV === 'production') {
+        return res.status(400).json({
+          success: false,
+          message: `Video optimization failed: ${error.message}. Upload again after fixing Cloudinary settings.`
+        });
+      }
+    }
+
+    const localUrl = `/uploads/templates/${req.file.filename}`;
+    const url = cloudinary?.deliveryUrl || cloudinary?.url || localUrl;
+    if (mediaType === 'video' && process.env.NODE_ENV === 'production' && !cloudinary?.deliveryUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'Video could not be optimized for WhatsApp delivery. Upload a WhatsApp-compatible MP4 or fix Cloudinary settings.'
+      });
+    }
     let metaHandle = '';
     let metaUploadError = '';
 
@@ -779,7 +811,7 @@ exports.uploadTemplateImage = async (req, res) => {
         type: mediaType,
         url,
         localUrl,
-        publicUrl: cloudinary?.url || getPublicAssetUrl(url),
+        publicUrl: cloudinary?.deliveryUrl || cloudinary?.url || getPublicAssetUrl(url),
         storage: cloudinary ? 'cloudinary' : 'local',
         publicId: cloudinary?.publicId,
         handle: metaHandle,

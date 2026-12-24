@@ -12,26 +12,50 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
+  const getStoredUser = () => {
+    try {
+      const storedUser = localStorage.getItem('user');
+      return storedUser ? JSON.parse(storedUser) : null;
+    } catch (error) {
+      localStorage.removeItem('user');
+      return null;
+    }
+  };
+
+  const [user, setUser] = useState(getStoredUser);
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState(localStorage.getItem('token'));
 
   // Load user on mount
   useEffect(() => {
+    let cancelled = false;
     const loadUser = async () => {
       if (token) {
         try {
           const response = await authAPI.getMe();
+          if (cancelled) return;
           setUser(response.data.data);
+          localStorage.setItem('user', JSON.stringify(response.data.data));
         } catch (error) {
+          if (cancelled) return;
           console.error('Failed to load user:', error);
-          logout();
+          if (error.response?.status === 401) {
+            logout();
+          } else {
+            const cachedUser = getStoredUser();
+            if (cachedUser) {
+              setUser(cachedUser);
+            }
+          }
         }
+      } else {
+        setUser(null);
       }
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     };
 
     loadUser();
+    return () => { cancelled = true; };
   }, [token]);
 
   const login = async (payload) => {
@@ -80,7 +104,7 @@ export const AuthProvider = ({ children }) => {
     register,
     logout,
     updateUser,
-    isAuthenticated: !!user
+    isAuthenticated: !!token && !!user
   };
 
   return (

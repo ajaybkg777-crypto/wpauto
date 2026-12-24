@@ -5,11 +5,15 @@ const WhatsAppFlowSubmission = require('../models/WhatsAppFlowSubmission');
 
 const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
+// Retention defaults are intentionally conservative for production so that a
+// missing env var never silently deletes months of customer history.
+// Set any value to 0 to disable that cleanup entirely, or raise it to keep
+// longer history. See .env.example for the documented production values.
 const getRetentionConfig = () => ({
-  messagesDays: Number(process.env.RETENTION_MESSAGES_DAYS || 7),
-  broadcastDays: Number(process.env.RETENTION_BROADCAST_DAYS || 30),
-  flowSubmissionDays: Number(process.env.RETENTION_FLOW_SUBMISSIONS_DAYS || 30),
-  conversationDays: Number(process.env.RETENTION_LEAD_CONVERSATION_DAYS || 7)
+  messagesDays: Number(process.env.RETENTION_MESSAGES_DAYS || 90),
+  broadcastDays: Number(process.env.RETENTION_BROADCAST_DAYS || 180),
+  flowSubmissionDays: Number(process.env.RETENTION_FLOW_SUBMISSIONS_DAYS || 365),
+  conversationDays: Number(process.env.RETENTION_LEAD_CONVERSATION_DAYS || 90)
 });
 
 const runDataRetentionCleanup = async () => {
