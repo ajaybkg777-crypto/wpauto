@@ -227,8 +227,27 @@ exports.getFlowSubmissions = async (req, res) => {
   });
 };
 
+const validateFields = (fields) => {
+  if (!Array.isArray(fields)) return 'Fields must be an array';
+  const seen = new Set();
+  for (const [index, field] of fields.entries()) {
+    const name = String(field?.name || '').trim();
+    if (!name) return `Field ${index + 1} is missing a name`;
+    if (seen.has(name)) return `Duplicate field name: ${name}`;
+    seen.add(name);
+  }
+  return null;
+};
+
 exports.createFlow = async (req, res) => {
   const normalizedName = normalizeName(req.body.name);
+  if (!normalizedName) {
+    return res.status(400).json({ success: false, message: 'Flow name is required' });
+  }
+  const fieldError = validateFields(req.body.fields || []);
+  if (fieldError) {
+    return res.status(400).json({ success: false, message: fieldError });
+  }
   const existingFlow = await WhatsAppFlow.findOne({
     schoolId: req.schoolId,
     name: normalizedName
@@ -270,6 +289,12 @@ exports.updateFlow = async (req, res) => {
   allowed.forEach((field) => {
     if (req.body[field] !== undefined) flow[field] = req.body[field];
   });
+  if (req.body.fields !== undefined) {
+    const fieldError = validateFields(flow.fields);
+    if (fieldError) {
+      return res.status(400).json({ success: false, message: fieldError });
+    }
+  }
   flow.name = normalizeName(flow.name);
   flow.flowJson = JSON.stringify(buildFlowJson(flow));
   await flow.save();

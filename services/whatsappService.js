@@ -2,6 +2,7 @@ const School = require('../models/School');
 const WhatsAppAccount = require('../models/WhatsAppAccount');
 const { decryptSecret } = require('../utils/tokenVault');
 const { normalizeMetaError } = require('../utils/metaErrors');
+const fs = require('fs/promises');
 
 const workingTokenCache = new Map();
 const configCache = new Map();
@@ -149,6 +150,11 @@ class WhatsAppService {
     return `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
   }
 
+  getMetaMediaUrl(phoneNumberId) {
+    const version = process.env.META_GRAPH_API_VERSION || 'v22.0';
+    return `https://graph.facebook.com/${version}/${phoneNumberId}/media`;
+  }
+
   getMetaMessageUrl(messageId) {
     const version = process.env.META_GRAPH_API_VERSION || 'v22.0';
     return `https://graph.facebook.com/${version}/${messageId}`;
@@ -253,6 +259,38 @@ class WhatsAppService {
     throw lastError || new Error('Meta WhatsApp send failed');
   }
 
+  async uploadMedia(file) {
+    if (!file?.path) throw new Error('WhatsApp media upload needs a local file path');
+
+    const config = await this.getSchoolConfig();
+    const buffer = await fs.readFile(file.path);
+    const blob = new Blob([buffer], { type: file.mimetype || 'application/octet-stream' });
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('file', blob, file.originalname || file.filename || 'media');
+
+    const response = await fetch(this.getMetaMediaUrl(config.phoneNumberId), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.accessToken}`
+      },
+      body: form
+    });
+    const bodyText = await response.text();
+    let data = {};
+    try {
+      data = bodyText ? JSON.parse(bodyText) : {};
+    } catch (error) {
+      throw createBadResponseError(response, bodyText || error.message);
+    }
+
+    if (!response.ok || data.error || !data.id) {
+      throw createMetaError(response, data);
+    }
+
+    return data.id;
+  }
+
   async sendMessage(phone, message) {
     const normalizedPhone = normalizeRecipientPhone(phone);
     if (!normalizedPhone) return invalidPhoneResult();
@@ -283,20 +321,20 @@ class WhatsAppService {
     }
   }
 
-  async sendImageMessage(phone, imageUrl, caption = '') {
+  async sendImageMessage(phone, imageMedia, caption = '') {
     const normalizedPhone = normalizeRecipientPhone(phone);
     if (!normalizedPhone) return invalidPhoneResult();
 
     const config = await this.getSchoolConfig();
+    const image = typeof imageMedia === 'object' && imageMedia?.id
+      ? { id: imageMedia.id, ...(caption ? { caption } : {}) }
+      : { link: typeof imageMedia === 'object' ? imageMedia.link : imageMedia, caption };
     const payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: normalizedPhone,
       type: 'image',
-      image: {
-        link: imageUrl,
-        caption
-      }
+      image
     };
 
     try {
@@ -313,21 +351,20 @@ class WhatsAppService {
     }
   }
 
-  async sendDocumentMessage(phone, documentUrl, filename = 'brochure.pdf', caption = '') {
+  async sendDocumentMessage(phone, documentMedia, filename = 'brochure.pdf', caption = '') {
     const normalizedPhone = normalizeRecipientPhone(phone);
     if (!normalizedPhone) return invalidPhoneResult();
 
     const config = await this.getSchoolConfig();
+    const document = typeof documentMedia === 'object' && documentMedia?.id
+      ? { id: documentMedia.id, filename, ...(caption ? { caption } : {}) }
+      : { link: typeof documentMedia === 'object' ? documentMedia.link : documentMedia, filename, ...(caption ? { caption } : {}) };
     const payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: normalizedPhone,
       type: 'document',
-      document: {
-        link: documentUrl,
-        filename,
-        ...(caption ? { caption } : {})
-      }
+      document
     };
 
     try {
@@ -344,20 +381,20 @@ class WhatsAppService {
     }
   }
 
-  async sendVideoMessage(phone, videoUrl, caption = '') {
+  async sendVideoMessage(phone, videoMedia, caption = '') {
     const normalizedPhone = normalizeRecipientPhone(phone);
     if (!normalizedPhone) return invalidPhoneResult();
 
     const config = await this.getSchoolConfig();
+    const video = typeof videoMedia === 'object' && videoMedia?.id
+      ? { id: videoMedia.id, ...(caption ? { caption } : {}) }
+      : { link: typeof videoMedia === 'object' ? videoMedia.link : videoMedia, ...(caption ? { caption } : {}) };
     const payload = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: normalizedPhone,
       type: 'video',
-      video: {
-        link: videoUrl,
-        ...(caption ? { caption } : {})
-      }
+      video
     };
 
     try {
@@ -394,13 +431,38 @@ class WhatsAppService {
     }
     const components = [];
 
-    if (variables?.headerImageUrl) {
+    if (variables?.headerImageUrl || variables?.headerImageId) {
       components.push({
         type: 'header',
         parameters: [{
           type: 'image',
           image: {
-            link: variables.headerImageUrl
+            ...(variables.headerImageId ? { id: variables.headerImageId } : { link: variables.headerImageUrl })
+          }
+        }]
+      });
+    }
+
+    if (variables?.headerVideoUrl || variables?.headerVideoId) {
+      components.push({
+        type: 'header',
+        parameters: [{
+          type: 'video',
+          video: {
+            ...(variables.headerVideoId ? { id: variables.headerVideoId } : { link: variables.headerVideoUrl })
+          }
+        }]
+      });
+    }
+
+    if (variables?.headerDocumentUrl || variables?.headerDocumentId) {
+      components.push({
+        type: 'header',
+        parameters: [{
+          type: 'document',
+          document: {
+            ...(variables.headerDocumentId ? { id: variables.headerDocumentId } : { link: variables.headerDocumentUrl }),
+            filename: variables.headerDocumentFilename || 'document.pdf'
           }
         }]
       });
@@ -605,4 +667,16 @@ const createWhatsAppService = (schoolId) => {
   return new WhatsAppService(schoolId);
 };
 
-module.exports = { WhatsAppService, createWhatsAppService };
+// Cache invalidation. Onboarding, disconnect and token rotation must drop the
+// cached config/token for the school immediately, otherwise the old (possibly
+// revoked) credentials keep being used for up to CONFIG_CACHE_TTL_MS.
+const invalidateWhatsAppCache = (schoolId) => {
+  const cacheKey = String(schoolId);
+  const cached = configCache.get(cacheKey);
+  if (cached?.config?.phoneNumberId) {
+    workingTokenCache.delete(cached.config.phoneNumberId);
+  }
+  configCache.delete(cacheKey);
+};
+
+module.exports = { WhatsAppService, createWhatsAppService, invalidateWhatsAppCache };

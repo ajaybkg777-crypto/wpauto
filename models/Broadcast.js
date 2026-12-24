@@ -26,11 +26,15 @@ const broadcastSchema = new mongoose.Schema({
   media: {
     type: {
       type: String,
-      enum: ['image'],
+      enum: ['image', 'video', 'document'],
       default: undefined
     },
     url: String,
-    filename: String
+    localUrl: String,
+    whatsappMediaId: String,
+    storage: String,
+    filename: String,
+    mimetype: String
   },
   // Recipients
   recipients: [{

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const rateLimit = require('express-rate-limit');
 const { 
   register, 
   login, 
@@ -17,12 +18,20 @@ const {
 const { protect } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 
-router.post('/register', asyncHandler(register));
-router.post('/login', asyncHandler(login));
-router.post('/otp/request', asyncHandler(requestOtp));
-router.post('/otp/verify', asyncHandler(verifyOtp));
-router.post('/google', asyncHandler(googleLogin));
-router.post('/admin-login', asyncHandler(adminLogin));
+// This limiter also covers the /auth alias, which bypasses the general /api limiter.
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many authentication attempts. Please try again later.' }
+});
+router.post('/register', authLimiter, asyncHandler(register));
+router.post('/login', authLimiter, asyncHandler(login));
+router.post('/otp/request', authLimiter, asyncHandler(requestOtp));
+router.post('/otp/verify', authLimiter, asyncHandler(verifyOtp));
+router.post('/google', authLimiter, asyncHandler(googleLogin));
+router.post('/admin-login', authLimiter, asyncHandler(adminLogin));
 router.post('/deauthorize', asyncHandler(facebookDeauthorize));
 router.post('/data-deletion', asyncHandler(facebookDataDeletion));
 router.get('/data-deletion/status/:code', asyncHandler(facebookDataDeletionStatus));

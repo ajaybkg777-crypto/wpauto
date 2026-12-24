@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const path = require('path');
 const Broadcast = require('../models/Broadcast');
 const Lead = require('../models/Lead');
 const Message = require('../models/Message');
@@ -7,11 +8,16 @@ const School = require('../models/School');
 const Template = require('../models/Template');
 const WhatsAppAccount = require('../models/WhatsAppAccount');
 const { createWhatsAppService } = require('../services/whatsappService');
-const { uploadFileToCloudinary } = require('../services/cloudinaryService');
+const { isCloudinaryConfigured, uploadFileToCloudinary } = require('../services/cloudinaryService');
 const { decryptSecret } = require('../utils/tokenVault');
 const { compactMessageRecord } = require('../utils/storagePolicy');
 const activeBroadcasts = new Set();
 const DELIVERED_STATUSES = ['sent', 'delivered', 'read'];
+const MEDIA_SIZE_LIMITS = {
+  image: { bytes: 25 * 1024 * 1024, label: '25MB' },
+  video: { bytes: 16 * 1024 * 1024, label: '16MB' },
+  document: { bytes: 25 * 1024 * 1024, label: '25MB' }
+};
 
 const toObjectId = (value) => {
   if (value instanceof mongoose.Types.ObjectId) return value;
@@ -24,6 +30,25 @@ const getPublicAssetUrl = (assetPath) => {
   if (!process.env.APP_BASE_URL) return '';
 
   return `${process.env.APP_BASE_URL.replace(/\/$/, '')}${assetPath}`;
+};
+
+const isCloudinaryUrl = (value = '') => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname.endsWith('res.cloudinary.com');
+  } catch (error) {
+    return false;
+  }
+};
+
+const getMediaStorage = (media = {}) => media.storage || (isCloudinaryUrl(getPublicAssetUrl(media.url)) ? 'cloudinary' : undefined);
+
+const getLocalUploadPath = (assetPath = '') => {
+  const value = String(assetPath || '');
+  const uploadsIndex = value.indexOf('/uploads/');
+  if (uploadsIndex === -1) return '';
+
+  return path.join(__dirname, '..', value.slice(uploadsIndex));
 };
 
 const isTemplateBroadcastRequired = () => process.env.BROADCAST_ALLOW_FREEFORM !== 'true';
@@ -352,20 +377,46 @@ const broadcastEligibleLeadQuery = (schoolId, extra = {}) => ({
 const validateTemplateBroadcastPayload = (template, templateVariables = [], media) => {
   const variableKeys = extractBodyVariables(template.body);
   const values = Array.isArray(templateVariables) ? templateVariables : [];
+  const headerType = template.header?.type || 'none';
 
   if (values.length < variableKeys.length || values.slice(0, variableKeys.length).some((value) => !String(value || '').trim())) {
     throw new Error(`Please provide all ${variableKeys.length} template variable value(s) before creating the broadcast`);
   }
 
-  if (template.header?.type === 'image') {
-    const mediaUrl = getPublicAssetUrl(media?.url);
-    if (!mediaUrl) {
-      throw new Error('Image header templates need a public HTTPS image URL. Set APP_BASE_URL and upload the header image again.');
+  if (['image', 'video', 'document'].includes(headerType)) {
+    const hasWhatsAppMediaId = Boolean(media?.whatsappMediaId);
+    if (!hasWhatsAppMediaId) {
+      throw new Error(`${headerType.charAt(0).toUpperCase() + headerType.slice(1)} header templates need a fresh WhatsApp media upload. Upload the media again in the broadcast builder.`);
     }
-    if (!/^https:\/\//i.test(mediaUrl) && process.env.NODE_ENV === 'production') {
-      throw new Error('Meta requires an HTTPS image URL for image header templates');
+    if (headerType === 'video') {
+      const mediaUrl = getPublicAssetUrl(media?.url);
+      if (!/^https:\/\//i.test(mediaUrl) || getMediaStorage(media) !== 'cloudinary') {
+        throw new Error('Video header templates need a fresh Cloudinary-optimized HTTPS video. Upload the video again in the broadcast builder.');
+      }
+    }
+    if (media?.type && media.type !== headerType) {
+      throw new Error(`Upload a ${headerType} file for this template header`);
     }
   }
+};
+
+const ensureBroadcastMediaId = async (schoolId, media = {}) => {
+  if (media?.whatsappMediaId) return media;
+
+  const localPath = getLocalUploadPath(media?.localUrl) || getLocalUploadPath(media?.url);
+  if (!localPath || !fs.existsSync(localPath)) return media;
+
+  const whatsappMediaId = await createWhatsAppService(schoolId).uploadMedia({
+    path: localPath,
+    originalname: media.filename || path.basename(localPath),
+    filename: media.filename || path.basename(localPath),
+    mimetype: media.mimetype || 'application/octet-stream'
+  });
+
+  return {
+    ...media,
+    whatsappMediaId
+  };
 };
 
 const normalizeMetaTemplateStatus = (status) => {
@@ -409,8 +460,7 @@ const refreshTemplateApproval = async (template) => {
   }
 
   const metaTemplate = (data.data || []).find((item) => item.id === template.metaTemplateId)
-    || (data.data || []).find((item) => item.name === template.name && item.language === template.language)
-    || (data.data || []).find((item) => item.name === template.name);
+    || (data.data || []).find((item) => item.name === template.name && item.language === template.language);
 
   if (!metaTemplate) {
     template.status = 'rejected';
@@ -423,6 +473,8 @@ const refreshTemplateApproval = async (template) => {
   const nextStatus = normalizeMetaTemplateStatus(metaTemplate.status);
   template.status = nextStatus;
   template.metaTemplateId = metaTemplate.id || template.metaTemplateId;
+  template.language = metaTemplate.language || template.language;
+  template.category = String(metaTemplate.category || template.category || 'marketing').toLowerCase();
   template.rejectionReason = metaTemplate.rejected_reason || undefined;
   template.syncedAt = new Date();
   if (nextStatus === 'approved') {
@@ -437,7 +489,7 @@ const refreshTemplateApproval = async (template) => {
   return template;
 };
 
-const getApprovedTemplate = async (schoolId, templateId) => {
+const getApprovedTemplate = async (schoolId, templateId, options = {}) => {
   if (!templateId) return null;
 
   const query = {
@@ -455,11 +507,16 @@ const getApprovedTemplate = async (schoolId, templateId) => {
   const template = await Template.findOne(query);
   if (!template) return null;
 
-  if (template.status !== 'approved' || !template.syncedAt || template.syncedAt < new Date(Date.now() - 5 * 60 * 1000)) {
+  if (options.forceRefresh || template.status !== 'approved' || !template.syncedAt || template.syncedAt < new Date(Date.now() - 5 * 60 * 1000)) {
     await refreshTemplateApproval(template);
   }
 
   return template.status === 'approved' ? template : null;
+};
+
+const isTemplateConfigFailure = (recipient = {}) => {
+  return String(recipient.errorCode || '') === '132001'
+    || /template name .* does not exist|name and language do not match/i.test(String(recipient.error || recipient.errorDetails || ''));
 };
 
 const buildRecipientTemplateValues = (template, recipient, school) => {
@@ -606,15 +663,15 @@ exports.getBroadcasts = async (req, res) => {
 
     const skip = (page - 1) * limit;
     
-    let [broadcasts, total] = await Promise.all([
+    const [broadcasts, total] = await Promise.all([
       Broadcast.find(query)
+        .select('-recipients -processingLock')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(parseInt(limit))
         .populate('createdBy', 'name'),
       Broadcast.countDocuments(query)
     ]);
-    broadcasts = await Promise.all(broadcasts.map((broadcast) => reconcileBroadcastWithMessageLedger(broadcast)));
 
     res.status(200).json({
       success: true,
@@ -637,10 +694,13 @@ exports.getBroadcasts = async (req, res) => {
 // @access  Private
 exports.getBroadcast = async (req, res) => {
   try {
-    let broadcast = await Broadcast.findOne({
+    const broadcast = await Broadcast.findOne({
       _id: req.params.id, 
       schoolId: req.schoolId 
-    }).populate('createdBy', 'name');
+    })
+      .select('-processingLock -recipients.variables')
+      .populate('createdBy', 'name')
+      .lean();
 
     if (!broadcast) {
       return res.status(404).json({
@@ -648,8 +708,6 @@ exports.getBroadcast = async (req, res) => {
         message: 'Broadcast not found'
       });
     }
-
-    broadcast = await reconcileBroadcastWithMessageLedger(broadcast);
 
     res.status(200).json({
       success: true,
@@ -680,16 +738,18 @@ exports.createBroadcast = async (req, res) => {
     }
 
     let template = null;
+    let broadcastMedia = media;
 
     if (templateId) {
-      template = await getApprovedTemplate(req.schoolId, templateId);
+      template = await getApprovedTemplate(req.schoolId, templateId, { forceRefresh: true });
       if (!template) {
         return res.status(400).json({
           success: false,
           message: 'Template must be approved before it can be used in a broadcast'
         });
       }
-      validateTemplateBroadcastPayload(template, templateVariables, media);
+      broadcastMedia = await ensureBroadcastMediaId(req.schoolId, media);
+      validateTemplateBroadcastPayload(template, templateVariables, broadcastMedia);
     }
 
     let recipients = [];
@@ -732,10 +792,14 @@ exports.createBroadcast = async (req, res) => {
       message,
       templateId,
       templateVariables: Array.isArray(templateVariables) ? templateVariables.map((value) => String(value || '').trim()) : [],
-      media: media?.url ? {
-        type: media.type || 'image',
-        url: getPublicAssetUrl(media.url) || media.url,
-        filename: media.filename
+      media: broadcastMedia?.url ? {
+        type: broadcastMedia.type || 'image',
+        url: getPublicAssetUrl(broadcastMedia.url) || broadcastMedia.url,
+        localUrl: broadcastMedia.localUrl,
+        whatsappMediaId: broadcastMedia.whatsappMediaId,
+        storage: getMediaStorage(broadcastMedia),
+        filename: broadcastMedia.filename,
+        mimetype: broadcastMedia.mimetype
       } : undefined,
       recipients,
       totalRecipients: recipients.length,
@@ -757,39 +821,86 @@ exports.createBroadcast = async (req, res) => {
   }
 };
 
-// @desc    Upload broadcast image
-// @route   POST /api/broadcasts/upload-image
+// @desc    Upload broadcast media
+// @route   POST /api/broadcasts/upload-media
 // @access  Private
-exports.uploadBroadcastImage = async (req, res) => {
+exports.uploadBroadcastMedia = async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({
         success: false,
-        message: 'Please upload an image'
+        message: 'Please upload a media file'
+      });
+    }
+
+    const ext = path.extname(req.file.originalname || '').toLowerCase();
+    const mediaType = req.file.mimetype.startsWith('image/') || ['.jpg', '.jpeg', '.png', '.webp'].includes(ext)
+      ? 'image'
+      : req.file.mimetype.startsWith('video/') || ['.mp4', '.3gp', '.3gpp'].includes(ext)
+        ? 'video'
+        : 'document';
+    const limit = MEDIA_SIZE_LIMITS[mediaType] || MEDIA_SIZE_LIMITS.document;
+    if (req.file.size > limit.bytes) {
+      return res.status(400).json({
+        success: false,
+        message: `${mediaType.charAt(0).toUpperCase() + mediaType.slice(1)} must be ${limit.label} or less for Meta WhatsApp.`
+      });
+    }
+    if (mediaType === 'video' && process.env.NODE_ENV === 'production' && !isCloudinaryConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Video delivery needs Cloudinary in production. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET, then upload again.'
+      });
+    }
+
+    let whatsappMediaId = '';
+    try {
+      whatsappMediaId = await createWhatsAppService(req.schoolId).uploadMedia(req.file);
+    } catch (error) {
+      return res.status(400).json({
+        success: false,
+        message: `WhatsApp media upload failed: ${error.message}`
       });
     }
 
     let cloudinary = null;
     try {
       cloudinary = await uploadFileToCloudinary(req.file, {
-        folder: `waauto/${req.schoolId}/broadcasts`
+        folder: `waauto/${req.schoolId}/broadcasts`,
+        resourceType: mediaType === 'document' ? 'raw' : mediaType,
+        eager: mediaType === 'video' ? 'f_mp4,vc_h264,ac_aac,q_auto' : undefined
       });
     } catch (error) {
       console.warn('Cloudinary broadcast upload failed, using local upload:', error.message);
+      if (mediaType === 'video' && process.env.NODE_ENV === 'production') {
+        return res.status(400).json({
+          success: false,
+          message: `Video optimization failed: ${error.message}. Upload again after fixing Cloudinary settings.`
+        });
+      }
     }
 
     const localUrl = `/uploads/broadcasts/${req.file.filename}`;
-    const url = cloudinary?.url || localUrl;
+    const url = cloudinary?.deliveryUrl || cloudinary?.url || localUrl;
+    if (mediaType === 'video' && process.env.NODE_ENV === 'production' && !cloudinary?.deliveryUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'Video could not be optimized for WhatsApp delivery. Upload a WhatsApp-compatible MP4 or fix Cloudinary settings.'
+      });
+    }
 
     res.status(200).json({
       success: true,
       data: {
-        type: 'image',
+        type: mediaType,
         url,
-        publicUrl: cloudinary?.url || getPublicAssetUrl(url),
+        localUrl,
+        whatsappMediaId,
+        publicUrl: cloudinary?.deliveryUrl || cloudinary?.url || getPublicAssetUrl(url),
         storage: cloudinary ? 'cloudinary' : 'local',
         publicId: cloudinary?.publicId,
-        filename: req.file.originalname
+        filename: req.file.originalname,
+        mimetype: req.file.mimetype
       }
     });
   } catch (error) {
@@ -918,7 +1029,7 @@ exports.startBroadcast = async (req, res) => {
     }
 
     if (isTemplateBroadcastRequired()) {
-      const template = await getApprovedTemplate(req.schoolId, broadcast.templateId);
+      const template = await getApprovedTemplate(req.schoolId, broadcast.templateId, { forceRefresh: true });
       if (!template) {
         return res.status(400).json({
           success: false,
@@ -928,18 +1039,28 @@ exports.startBroadcast = async (req, res) => {
       validateTemplateBroadcastPayload(template, broadcast.templateVariables, broadcast.media);
     }
 
-    // Update status
-    broadcast.status = 'processing';
-    broadcast.startedAt = new Date();
-    await broadcast.save();
+    // Atomically claim the broadcast so two concurrent 'start' clicks cannot
+    // both spawn workers for the same recipients.
+    const claimed = await Broadcast.findOneAndUpdate(
+      { _id: broadcast._id, status: { $in: ['draft', 'scheduled'] } },
+      { $set: { status: 'processing', startedAt: new Date() } },
+      { new: true }
+    );
+
+    if (!claimed) {
+      return res.status(409).json({
+        success: false,
+        message: 'Broadcast is already running or completed'
+      });
+    }
 
     // Start processing in background
-    processBroadcast(broadcast._id);
+    processBroadcast(claimed._id);
 
     res.status(200).json({
       success: true,
       message: 'Broadcast started',
-      data: broadcast
+      data: claimed
     });
   } catch (error) {
     res.status(500).json({
@@ -972,9 +1093,20 @@ exports.resumeBroadcast = async (req, res) => {
 
     let retriedFailedCount = 0;
     let resetStaleCount = 0;
+    if (isTemplateBroadcastRequired()) {
+      const template = await getApprovedTemplate(req.schoolId, broadcast.templateId, { forceRefresh: true });
+      if (!template) {
+        return res.status(400).json({
+          success: false,
+          message: 'Broadcasts must use an approved WhatsApp template. Sync templates from Meta, then select the approved template again.'
+        });
+      }
+      validateTemplateBroadcastPayload(template, broadcast.templateVariables, broadcast.media);
+    }
+
     if (retryFailed) {
       broadcast.recipients.forEach((recipient) => {
-        if (recipient.status === 'failed' && recipient.retryable !== false) {
+        if (recipient.status === 'failed' && (recipient.retryable !== false || isTemplateConfigFailure(recipient))) {
           recipient.status = 'pending';
           recipient.error = undefined;
           recipient.errorCode = undefined;
@@ -1027,6 +1159,7 @@ exports.resumeBroadcast = async (req, res) => {
       broadcast.deliveredCount = counts.deliveredCount;
       broadcast.readCount = counts.readCount;
       broadcast.failedCount = counts.failedCount;
+      broadcast.completedAt = undefined;
     }
     await broadcast.save();
     processBroadcast(broadcast._id);
@@ -1066,20 +1199,22 @@ const processBroadcast = async (broadcastId) => {
     const whatsappService = createWhatsAppService(broadcast.schoolId);
     const whatsappConfig = await whatsappService.getSchoolConfig();
     const template = broadcast.templateId
-      ? await getApprovedTemplate(broadcast.schoolId, broadcast.templateId)
+      ? await getApprovedTemplate(broadcast.schoolId, broadcast.templateId, { forceRefresh: true })
       : null;
 
     if (isTemplateBroadcastRequired() && !template) {
-      broadcast.status = 'failed';
-      broadcast.completedAt = new Date();
+      // Fail only the recipients that were never sent. Recipients already
+      // delivered/read keep their real status instead of being overwritten.
       broadcast.recipients.forEach((recipient) => {
-        if (recipient.status === 'pending') {
+        if (recipient.status === 'pending' || recipient.status === 'processing') {
           recipient.status = 'failed';
           recipient.error = 'Approved WhatsApp template is required for broadcasts';
           recipient.failedAt = new Date();
         }
       });
-      broadcast.failedCount = broadcast.recipients.length;
+      broadcast.status = 'failed';
+      broadcast.completedAt = new Date();
+      broadcast.failedCount = broadcast.recipients.filter((item) => item.status === 'failed').length;
       await broadcast.save();
       return;
     }
@@ -1188,17 +1323,24 @@ const processBroadcast = async (broadcastId) => {
           const normalizedPhone = normalizeWhatsAppPhone(recipient.phone);
           const attemptNumber = Number(recipient.sendAttempts || 0) + 1;
           const mediaUrl = getPublicAssetUrl(broadcast.media?.url);
+          const mediaId = broadcast.media?.whatsappMediaId;
+          const mediaRef = mediaId ? { id: mediaId, link: mediaUrl } : mediaUrl;
+          const mediaType = broadcast.media?.type || '';
           const templateName = template?.name;
           const customValues = Array.isArray(broadcast.templateVariables)
             ? broadcast.templateVariables.filter((value) => value !== undefined && value !== null)
             : [];
+          const headerType = template?.header?.type || '';
           const variables = template
             ? {
                 language: template.language || 'en_US',
                 values: customValues.length
                   ? customValues.map((value) => resolveTemplateVariableValue(value, recipient, school))
                   : buildRecipientTemplateValues(template, recipient, school),
-                headerImageUrl: template.header?.type === 'image' ? mediaUrl : undefined
+                headerImageUrl: headerType === 'image' ? mediaUrl : undefined,
+                headerVideoUrl: headerType === 'video' ? mediaUrl : undefined,
+                headerDocumentUrl: headerType === 'document' ? mediaUrl : undefined,
+                headerDocumentFilename: headerType === 'document' ? broadcast.media?.filename : undefined
               }
             : {};
           const result = !normalizedPhone
@@ -1207,7 +1349,7 @@ const processBroadcast = async (broadcastId) => {
 
           if (!result) {
             const messageBody = template?.body || broadcast.message;
-            const messageType = templateName ? 'template' : mediaUrl ? 'image' : 'text';
+            const messageType = templateName ? 'template' : mediaUrl ? mediaType || 'media' : 'text';
             const sameBroadcastDuplicate = await findSameBroadcastDelivery(broadcast._id, normalizedPhone);
             const duplicateRecipientSet = sameBroadcastDuplicate
               ? buildDuplicateRecipientSet(sameBroadcastDuplicate)
@@ -1274,8 +1416,12 @@ const processBroadcast = async (broadcastId) => {
 
           const sendResult = result || (templateName
             ? await whatsappService.sendTemplateMessage(normalizedPhone, templateName, variables)
-            : mediaUrl
-              ? await whatsappService.sendImageMessage(normalizedPhone, mediaUrl, broadcast.message)
+            : mediaRef
+              ? mediaType === 'video'
+                ? await whatsappService.sendVideoMessage(normalizedPhone, mediaRef, broadcast.message)
+                : mediaType === 'document'
+                  ? await whatsappService.sendDocumentMessage(normalizedPhone, mediaRef, broadcast.media?.filename || 'document.pdf', broadcast.message)
+                  : await whatsappService.sendImageMessage(normalizedPhone, mediaRef, broadcast.message)
               : await whatsappService.sendMessage(normalizedPhone, broadcast.message));
 
           if (sendResult.success) {
@@ -1318,7 +1464,7 @@ const processBroadcast = async (broadcastId) => {
                     userNumber: normalizedPhone,
                     direction: 'outbound',
                     message: template?.body || broadcast.message,
-                    messageType: templateName ? 'template' : mediaUrl ? 'image' : 'text',
+                    messageType: templateName ? 'template' : mediaUrl ? mediaType || 'media' : 'text',
                     metaMessageId: sendResult.messageId,
                     status: 'sent',
                     sentAt,
@@ -1388,13 +1534,24 @@ const processBroadcast = async (broadcastId) => {
         continue;
       }
 
+      // Message ledger writes are a mirror of the broadcast recipient state.
+      // Never let a single duplicate-key (or transient) ledger failure abort
+      // the whole run; log it and keep the batch moving.
       if (messageWrites.length) {
-        await Message.bulkWrite(messageWrites, { ordered: false });
+        try {
+          await Message.bulkWrite(messageWrites, { ordered: false });
+        } catch (error) {
+          console.error('Broadcast message ledger write error:', error.message);
+        }
       }
 
-      await refreshBroadcastCounters(broadcast._id, {
-        currentBatch: Math.floor(i / batchSize) + 1
-      });
+      try {
+        await refreshBroadcastCounters(broadcast._id, {
+          currentBatch: Math.floor(i / batchSize) + 1
+        });
+      } catch (error) {
+        console.error('Broadcast counter refresh error:', error.message);
+      }
 
       // Delay between batches
       if (i + batchSize < pendingRecipients.length) {
@@ -1416,27 +1573,39 @@ const processBroadcast = async (broadcastId) => {
     );
     const finalBroadcast = await refreshBroadcastCounters(broadcast._id, { finalize: true });
 
-    // Update school analytics
-    await School.findByIdAndUpdate(broadcast.schoolId, {
-      $inc: {
-        'analytics.totalMessagesSent': finalBroadcast?.sentCount || 0
-      }
-    });
+    // Update school analytics. Counter refresh is best-effort: a failure here
+    // must not mark an otherwise completed broadcast as failed.
+    try {
+      await School.findByIdAndUpdate(broadcast.schoolId, {
+        $inc: {
+          'analytics.totalMessagesSent': finalBroadcast?.sentCount || 0
+        }
+      });
+    } catch (error) {
+      console.error('Broadcast analytics update error:', error.message);
+    }
 
   } catch (error) {
     console.error('Broadcast processing error:', error);
-    const broadcast = await Broadcast.findById(broadcastId);
-    if (broadcast) {
-      await Broadcast.updateOne(
-        { _id: broadcast._id },
-        {
-          $set: {
-            status: 'failed',
-            ...unknownSendStateSet('Broadcast worker stopped before confirming this recipient.')
-          }
-        },
-        { arrayFilters: [{ 'recipient.status': 'processing' }] }
-      );
+    try {
+      const broadcast = await Broadcast.findById(broadcastId);
+      if (broadcast) {
+        // Only mark recipients still in `processing` as unknown/failed. Any
+        // recipient already sent/delivered/read must keep its real status.
+        await Broadcast.updateOne(
+          { _id: broadcast._id },
+          {
+            $set: {
+              status: 'failed',
+              ...unknownSendStateSet('Broadcast worker stopped before confirming this recipient.')
+            }
+          },
+          { arrayFilters: [{ 'recipient.status': 'processing' }] }
+        );
+        await refreshBroadcastCounters(broadcast._id, { finalize: true });
+      }
+    } catch (recoveryError) {
+      console.error('Broadcast recovery error:', recoveryError.message);
     }
   } finally {
     if (lockId) {

@@ -35,7 +35,8 @@ const uploadFileToCloudinary = async (file, options = {}) => {
   const params = {
     timestamp,
     folder: options.folder || 'waauto',
-    public_id: options.publicId
+    public_id: options.publicId,
+    eager: options.eager
   };
 
   const form = new FormData();
@@ -47,6 +48,7 @@ const uploadFileToCloudinary = async (file, options = {}) => {
   form.append('timestamp', String(timestamp));
   form.append('folder', params.folder);
   if (params.public_id) form.append('public_id', params.public_id);
+  if (params.eager) form.append('eager', params.eager);
   form.append('signature', signParams(params));
 
   const url = `https://api.cloudinary.com/v1_1/${process.env.CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`;
@@ -62,6 +64,7 @@ const uploadFileToCloudinary = async (file, options = {}) => {
 
   return {
     url: data.secure_url,
+    deliveryUrl: data.eager?.[0]?.secure_url || data.secure_url,
     publicId: data.public_id,
     resourceType: data.resource_type,
     format: data.format,
